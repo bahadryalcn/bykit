@@ -27,7 +27,7 @@ function comparison(id, tool) {
 function task({ id, bykit, rival }, title, intro) {
   const metrics = [bykit, rival].map(row => [row.command, row.tokens, row.ms]);
   return { id, title, intro, metrics, links: sources,
-    note: 'Windows 11. Total tokens include the command and its captured output, counted with o200k_base. They measure command output, not what an AI session costs. Median times include process startup. These measurements apply to this fixture.' };
+    note: 'Windows Server 2025 on a GitHub-hosted runner. Total tokens include the command and its captured output, counted with o200k_base. They measure command output, not what an AI session costs. Median times include process startup. These measurements apply to this fixture.' };
 }
 
 const paths = comparison('local-paths', 'rtk');

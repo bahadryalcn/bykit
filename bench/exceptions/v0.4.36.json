@@ -1,0 +1,10 @@
+{
+  "tag": "v0.4.36",
+  "previous": "v0.4.35",
+  "exceptions": [
+    {"case": "cli | windows | Agent tools | single | Network: which requests did the page make, and which failed? | Network trace | bykit page (1 call)", "metric": "tokens", "maximum": 169, "reason": "The output holds request durations. Side by side, this release and the ones before it gave the same two token counts, one apart.", "followUp": "Compare this count side by side, as for the other commands whose output varies between runs."},
+    {"case": "cli | windows | Playwright CLI | single | Trace successful and failed requests | Network trace | bykit page (1 call)", "metric": "tokens", "maximum": 169, "reason": "The output holds request durations. Side by side, this release and the ones before it gave the same two token counts, one apart.", "followUp": "Compare this count side by side, as for the other commands whose output varies between runs."},
+    {"case": "perf | run noisy test output digest (~150 KB, 3 failures)", "metric": "tokens", "maximum": 178, "reason": "The digest ends with the path of its log, which is longer on the GitHub runner. On one PC, 0.4.35 and this release gave 161 to 164 tokens in 12 runs each.", "followUp": "Make the report on the reference PC again, or leave the folder of the log out of the count."},
+    {"case": "cli | windows | Agent tools | small | Search: every useTranslation (80 hits in 40 files) | Search results | bykit find --all", "metric": "cpuMs", "maximum": 26.79, "reason": "Windows counts CPU time in ticks of 15.6 ms. In 100 calls each, twice, the difference of 3.0 and 2.2 ms was within one standard error, with wall times within 0.12 ms.", "followUp": "Set this target from at least 100 calls. The 6.7 ms is three ticks in seven calls, and 0.4.33 itself gave 20 ms side by side."}
+  ]
+}

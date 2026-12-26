@@ -6,7 +6,7 @@ The command matrix below measures command output: the tokens in a command and
 what it prints. Its percentages, including the matched median, are not session
 savings and cannot be applied to a whole model session.
 
-The Bykit <!--bench:session.version-->0.4.35<!--/bench--> session check ran eight
+The Bykit <!--bench:session.version-->0.4.36<!--/bench--> session check ran eight
 short tasks once with Bykit and once without on Terra 6.1 at low effort. Totals
 include cache reads.
 
@@ -14,34 +14,36 @@ include cache reads.
 
 | Task | Total without | Total with | Uncached + output without | Uncached + output with |
 | --- | ---: | ---: | ---: | ---: |
-| Find failed orders in a log | 44,475 | 30,617 | 18,971 | 5,075 |
-| Trace a tax calculation | 63,868 | 62,475 | 6,265 | 5,781 |
-| Fix tax code and run tests | 47,529 | 47,529 | 6,157 | 6,115 |
-| Query a database | 61,832 | 46,073 | 5,660 | 5,260 |
-| Read two pricing settings | 30,356 | 30,451 | 4,929 | 4,969 |
-| Read three config files | 30,559 | 30,618 | 5,055 | 5,091 |
-| Inspect one function | 30,701 | 30,554 | 5,172 | 5,035 |
-| Count matches in the source tree | 30,721 | 30,505 | 5,232 | 4,993 |
-| All eight tasks | 340,041 | 308,822 | 57,441 | 42,319 |
+| Find failed orders in a log | 43,231 | 29,205 | 18,352 | 4,385 |
+| Trace a tax calculation | 61,240 | 44,869 | 5,609 | 5,241 |
+| Fix tax code and run tests | 45,824 | 61,227 | 5,738 | 5,612 |
+| Query a database | 44,340 | 44,302 | 4,825 | 4,672 |
+| Read two pricing settings | 29,016 | 29,279 | 4,276 | 4,406 |
+| Read three config files | 29,261 | 29,448 | 4,394 | 4,513 |
+| Inspect one function | 29,175 | 29,308 | 4,415 | 4,431 |
+| Count matches in the source tree | 29,407 | 29,299 | 4,572 | 4,411 |
+| All eight tasks | 311,494 | 296,937 | 52,181 | 37,671 |
 
 <!--/bench-->
 
-Total tokens came out <!--bench:session.total-change-->9.18% fewer<!--/bench--> with Bykit.
-Tool calls were <!--bench:session.raw.tools-->13<!--/bench--> without and <!--bench:session.new.tools-->12<!--/bench--> with,
-and wall time <!--bench:session.raw.time-->78.6 s<!--/bench--> and <!--bench:session.new.time-->70.0 s<!--/bench-->.
-Both sides answered <!--bench:session.new.correct-->8/8<!--/bench--> correctly. The log and database tasks
-gained clearly. In the database task the first command without Bykit failed and cost
-an extra call. The other six differed by <!--bench:session.rest.max-->1,393<!--/bench--> tokens or less.
-The log task accounts for <!--bench:session.log-share-->92%<!--/bench--> of the uncached saving.
+Total tokens came out <!--bench:session.total-change-->4.67% fewer<!--/bench--> with Bykit.
+Tool calls were <!--bench:session.raw.tools-->12<!--/bench--> without and <!--bench:session.new.tools-->12<!--/bench--> with,
+and wall time <!--bench:session.raw.time-->175.8 s<!--/bench--> and <!--bench:session.new.time-->179.7 s<!--/bench-->.
+Both sides answered <!--bench:session.new.correct-->8/8<!--/bench--> correctly. The log task
+gained clearly, because the summary of a log is short. The trace task used
+<!--bench:session.trace.saved-->16,371<!--/bench--> fewer with one call less, and the repair task
+<!--bench:session.repair.added-->15,403<!--/bench--> more with one call more. The PC was busy with other work,
+so the times say little. The other five differed by <!--bench:session.rest.max-->263<!--/bench--> tokens or less.
+The log task accounts for <!--bench:session.log-share-->96%<!--/bench--> of the uncached saving.
 
-The same check on Bykit <!--bench:session.previous.version-->0.4.34<!--/bench--> came out <!--bench:session.previous.total-change-->8.42% fewer<!--/bench-->.
-There the repair task made the difference with <!--bench:session.previous.repair.saved-->16,124<!--/bench--> fewer. Here it
-used <!--bench:session.repair.change-->the same<!--/bench--> tokens. One run per task varies that much.
+The same check on Bykit <!--bench:session.previous.version-->0.4.35<!--/bench--> came out <!--bench:session.previous.total-change-->9.18% fewer<!--/bench-->.
+There the database task made the difference with <!--bench:session.previous.sql.saved-->15,759<!--/bench--> fewer. Here it
+used <!--bench:session.sql.change-->38 fewer<!--/bench--> tokens. One run per task varies that much.
 
 This is one model, short tasks and one run per condition. It does not predict
 typical savings, speed or billing, and general session-level savings are not yet
-demonstrated. See the [numeric record](../bench/results/ai/0.4.35.quick.json),
-the [release check](../bench/release-guard.md#v0435) and the
+demonstrated. See the [numeric record](../bench/results/ai/0.4.36.quick.json),
+the [release check](../bench/release-guard.md#v0436) and the
 [earlier session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md).
 
 ### Longer tasks on Claude
@@ -155,7 +157,7 @@ The harness checks for `hyperfine` during environment discovery. Its separate ti
 ## Refresh a release
 
 1. Update the package version, lockfile and plugin manifests. Commit the exact runtime sources to measure. Use a clean checkout. Push this commit to a branch under `bench-refresh/` to run [Refresh benchmarks](../.github/workflows/refresh-benchmarks.yml), or dispatch the workflow on that ref. Download both artifacts with `gh run download RUN_ID -D bench/results/current`. It writes the Linux and macOS folders. Check that both jobs passed.
-2. On Windows, use Python 3.12 with the packages listed in the workflow, Node.js, Git for Windows, SQLite CLI, jq, ripgrep, RTK, bgrep, Chrome, agent-browser, @playwright/cli and the JS test tools listed in the workflow. Put yq_windows_amd64.exe, fd.exe, sd.exe and ast-grep.exe under the Windows tools folder. Run the script below from the repository root. Pass absolute paths to the executables and CLI script. The script builds the locked release and runs all Windows suites sequentially, using synthetic fixtures without session history.
+2. On Windows, use Python 3.12 with the packages listed in the workflow, Node.js, Git for Windows, SQLite CLI, jq, ripgrep, RTK, bgrep, Chrome, agent-browser, @playwright/cli and the JS test tools listed in the workflow. Put yq_windows_amd64.exe, fd.exe, sd.exe and ast-grep.exe under the Windows tools folder. Run the script below from the repository root. Pass absolute paths to the executables and CLI script. The script builds the locked release and runs all Windows suites sequentially, using synthetic fixtures without session history. If that PC is too busy for steady times, dispatch the workflow with `windows_report=true` and `build_run=RUN_ID`. It makes the same eight reports on a GitHub runner, one job each, with the build of that run. 0.4.36 was measured so. Its Windows times are therefore not comparable with those of earlier releases.
 3. Generate and verify the tables and pages with the commands below. Commit the raw reports, generated data, README and pages together. Tag only after CI passes. The release workflow rejects missing reports, mixed versions, old comparisons and edited numbers.
 
 ```powershell

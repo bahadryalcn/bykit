@@ -76,7 +76,7 @@ def dataset(folder, version):
         raise ValueError("Use perf_suite.py --fixtures-only without a baseline")
     measured = date.fromisoformat(perf["generatedAt"][:10]).isoformat()
     options = SimpleNamespace(report=[], supplement=[], peak_from=[], measured_at=measured,
-                              environment=f"Bykit {version} · Windows x64 locally, Linux x64 and macOS arm64 on GitHub Actions")
+                              environment=f"Bykit {version} · Windows x64, Linux x64 and macOS arm64 on GitHub Actions")
     sessions = folder / "windows/sessions.json"
     expected = {perf_path, sessions}
     for platform, extras in EXTRAS.items():

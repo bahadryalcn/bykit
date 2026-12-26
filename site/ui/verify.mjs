@@ -278,7 +278,7 @@ const savings = aggregatePairs.map(({ base, rival }) => 100 * (1 - base.tokens /
 const mid = Math.floor(savings.length / 2);
 const medianSaving = (savings.length % 2 ? savings[mid] : (savings[mid - 1] + savings[mid]) / 2).toFixed(1) + '%';
 assert.ok(read('benchmarks.html').includes(medianSaving + '<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->' + aggregatePairs.length));
-assert.ok(read('index.html').includes('<!--bench:windows.count-->' + byPlatform.get('windows') + '<!--/bench--> comparisons on Windows 11'));
+assert.ok(read('index.html').includes('<!--bench:windows.count-->' + byPlatform.get('windows') + '<!--/bench--> comparisons on Windows Server 2025'));
 // Per-suite filtering preserves reference rivals inside that suite.
 const linuxTokfPairs = buildMatchedPairs(data.rows.filter(r => r.platform === 'linux' && r.suite === 'tokf'));
 assert.deepEqual(new Set(linuxTokfPairs.map(({ rival }) => rival.tool)), new Set(['git', 'rtk', 'tokf']));

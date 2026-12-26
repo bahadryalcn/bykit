@@ -32,7 +32,7 @@ function gap(a, b, key) {
 ---
 <section class="quick content-width" id="compare" aria-labelledby="quick-title">
   <div class="quick-tools">
-    <h2 id="quick-title">{explorer ? 'Windows 11' : 'Benchmarks'}</h2>
+    <h2 id="quick-title">{explorer ? 'Windows Server 2025' : 'Benchmarks'}</h2>
     <fieldset class="quick-cases">
       <legend class="sr-only">Task group</legend>
       {groups.map(({ label }, i) => <label><input type="radio" name="task-group" value={label} checked={i === 0} /><span>{label}</span></label>)}
@@ -46,7 +46,7 @@ function gap(a, b, key) {
     <div class="quick-results" data-group={label}>
       {metrics.map(([key, metric]) => (
         <table data-measure={key}>
-          <caption class="sr-only">{label} · {metric} · Windows 11. Each row compares two commands that passed the same check.</caption>
+          <caption class="sr-only">{label} · {metric} · Windows Server 2025. Each row compares two commands that passed the same check.</caption>
           <thead><tr>
             <th scope="col">Task</th>
             <th scope="col" class="rival">Compared with</th>
@@ -91,7 +91,7 @@ function gap(a, b, key) {
     <span>Show more tasks</span><span>Show first task only</span>
   </label>
   <div class="quick-foot">
-    <p>{!explorer && 'Windows 11 · '}<span class="for-tokens">Command + output tokens, not session cost</span><span class="for-time">Median time</span> · Lower is better<span class="wide"> · Bars scaled per row</span></p>
+    <p>{!explorer && 'Windows Server 2025 · '}<span class="for-tokens">Command + output tokens, not session cost</span><span class="for-time">Median time</span> · Lower is better<span class="wide"> · Bars scaled per row</span></p>
     <a href={explorer ? '#matrix' : '/benchmarks.html'}>{explorer ? 'All results' : 'All benchmarks'} <span aria-hidden="true">↗</span></a>
   </div>
 </section>

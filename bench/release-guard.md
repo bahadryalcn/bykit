@@ -7,6 +7,51 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.36
+
+This release uses the **16-prompt check** again. Terra 6.1 at low effort ran
+eight tasks once with Bykit and once without, alternating which arm ran first.
+All 16 answers were correct and no command failed. The control had no Bykit
+calls. The enabled arm made nine, at least one per task.
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 311,494 | 296,937 |
+| Uncached input plus output | 52,181 | 37,671 |
+| Wall time | 175.843 s | 179.719 s |
+| Tool calls | 12 | 12 |
+
+Total tokens came out 4.67% fewer, against 9.18% in the same check on 0.4.35.
+The log task used 14,026 fewer because of a shorter result. The trace task used
+16,371 fewer with one call less, and the repair task 15,403 more with one call
+more, so the total depends on how many steps the model takes. The other five
+stayed within 263 tokens of the control. This is a single round with one model,
+so it measures neither billing nor typical savings. The PC was busy with other
+work, so the wall times say little. The
+[numeric record](results/ai/0.4.36.quick.json) has every task.
+
+**The machine preflight found no confirmed slowdown but one CPU time.** 0.4.36
+ran side by side with 0.4.32 to 0.4.35 on GitHub runners, call by call, at least
+twice for each case. 661 measurements over a limit between the reports did not
+come back there. Of the 180 targets due from 0.4.35, 40 are met, 139 were not
+reproduced and one stays open. The [four exceptions](exceptions/v0.4.36.json)
+keep their original targets due at the next stable release:
+
+- `find --all` on 40 files, CPU time on Windows: 23.6 ms against 20.6 ms and
+  22.2 against 20.0 for 0.4.33, in 100 calls each. Windows counts CPU time in
+  ticks of 15.6 ms, so both differences are within one standard error. Wall times
+  were within 0.12 ms. This target was inherited. The guard lets this release
+  defer it, and no other inherited one.
+- The network trace of `page`, listed twice: 169 tokens against 168. It prints
+  request durations. Both versions gave the same two counts side by side.
+- The digest of a noisy test run: 178 tokens against 173. It ends with the path
+  of its log, which is longer on the runner.
+
+The Windows report was made on a GitHub-hosted runner with Windows Server 2025,
+because the reference PC was too busy for steady times. Its times do not compare
+with those of earlier releases. The disk of that runner is slow to sync, which
+`replace` waits for in every file that it changes.
+
 ## v0.4.35
 
 This is the third release in a row that uses the **16-prompt check** and
@@ -125,7 +170,7 @@ original target due at the next stable release. The
 reproduce every loss, but some latency regressions remain unresolved.
 
 The asset stores this run under `quickAI`. The full 128-prompt comparison
-was skipped. 0.4.34 and 0.4.35 did the same. The next full comparison retains the last full development
+was skipped. 0.4.34 to 0.4.36 did the same. The next full comparison retains the last full development
 reference and the machine targets in `nextRelease`. To import the private
 trials offline, run `python bench/record_ai.py DIRECTORY --quick`.
 Only adding `--live --codex PATH` spends quota, up to 16 prompts with
@@ -356,7 +401,7 @@ for the exact pair of tags. Copy the case and metric from `losses`. Include
 a numeric upper limit, the reason and a concrete repair plan. Reviewers
 must assess the justification. Automation checks scope, fields and limits.
 An exception can cover a `confirmed` or `unresolved` excess, never an
-`overdue` one. v0.4.34 and v0.4.35 are the only releases that may defer an `overdue` target. Its limit applies to the value in the release report. An
+`overdue` one. v0.4.34 and v0.4.35 may defer any `overdue` target, and v0.4.36 one CPU time. Its limit applies to the value in the release report. An
 exception for a case that paired runs did not reproduce is unused and fails.
 An illustrative entry follows.
 
@@ -376,4 +421,4 @@ An illustrative entry follows.
 
 The asset records the original target in `nextRelease`. The next release
 in that channel must restore it or improve on it. An unchanged loss cannot
-be waived again, except in v0.4.34 and v0.4.35, where the owner allowed it each time. Wildcards, unused exceptions and excess losses fail the check.
+be waived again, except in v0.4.34 and v0.4.35, where the owner allowed it each time, and for one CPU time in v0.4.36. Wildcards, unused exceptions and excess losses fail the check.

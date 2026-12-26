@@ -25,7 +25,7 @@ export const examples = [
   ({ id, label, workload, title, suite, scale, platform }));
 
 // Shared by the HTML tables and the interactive explorer.
-export const platformLabels = { windows: "Windows 11", macos: "macOS (Apple silicon)", linux: "Linux (Ubuntu)" };
+export const platformLabels = { windows: "Windows Server 2025", macos: "macOS (Apple silicon)", linux: "Linux (Ubuntu)" };
 // Canonical suite order when the same verified comparison appears in more than one suite.
 // Independent of measured tokens, latency, CPU time, or memory.
 export const suitePriority = [

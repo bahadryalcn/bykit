@@ -36,10 +36,10 @@ import { version } from "../commands.mjs";
         "@type": "Dataset",
         "about": { "@id": "https://bykit.bycoda.codes/#software" },
         "name": "Bykit benchmark matrix",
-        "description": "865 benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows 11 x64, macOS (Apple silicon) and Linux (Ubuntu).",
+        "description": "865 benchmark rows comparing Bykit with RTK, tokf, ast-grep, agent-browser, Playwright CLI, ripgrep, jq, yq, SQLite CLI, Git and scripting baselines on Windows Server 2025 x64, macOS (Apple silicon) and Linux (Ubuntu).",
         "url": "https://bykit.bycoda.codes/benchmarks.html",
         "license": "https://opensource.org/licenses/MIT",
-        "dateModified": "2026-12-25",
+        "dateModified": "2026-12-26",
         "distribution": [
           {
             "@type": "DataDownload",
@@ -54,7 +54,7 @@ import { version } from "../commands.mjs";
         <SignalBackdrop />
         <div>
           <h1 id="bench-title">Compare tools by task</h1>
-          <p>Bykit <!--bench:version-->0.4.36<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs. That is command output, not session cost: <a href="#agent-trials">eight whole AI tasks</a> used <!--bench:session.total-change-->9.18% fewer<!--/bench--> total tokens with Bykit, one run each.<span class="bench-more"> See results <a href="#by-command">by command</a> or explore <a href="#run-logs">real run logs</a>.</span></p>
+          <p>Bykit <!--bench:version-->0.4.36<!--/bench--> used <!--bench:matched.median-->15.9%<!--/bench--> fewer tokens at the median across <!--bench:matched.count-->220<!--/bench--> verified pairs. That is command output, not session cost: <a href="#agent-trials">eight whole AI tasks</a> used <!--bench:session.total-change-->4.67% fewer<!--/bench--> total tokens with Bykit, one run each.<span class="bench-more"> See results <a href="#by-command">by command</a> or explore <a href="#run-logs">real run logs</a>.</span></p>
         </div>
         <aside class="bench-run" aria-label="Benchmark dataset">
           <dl id="run-metadata" hidden>
@@ -237,7 +237,7 @@ import { version } from "../commands.mjs";
               </label>
               <label>Platform
                 <select id="search-host">
-                  <option value="windows">Windows 11</option>
+                  <option value="windows">Windows</option>
                   <option value="linux">Linux (Ubuntu)</option>
                   <option value="macos">macOS</option>
                 </select>
@@ -275,7 +275,7 @@ import { version } from "../commands.mjs";
         <div id="benchmark-explorer" hidden>
           <div class="platform-tabs" role="group" aria-label="Filter benchmarks by operating system" id="platform-tabs">
             <button class="surface-button" type="button" data-platform="" aria-pressed="true">All platforms</button>
-            <button class="surface-button" type="button" data-platform="windows" aria-pressed="false">Windows 11</button>
+            <button class="surface-button" type="button" data-platform="windows" aria-pressed="false">Windows</button>
             <button class="surface-button" type="button" data-platform="macos" aria-pressed="false">macOS (Apple Silicon)</button>
             <button class="surface-button" type="button" data-platform="linux" aria-pressed="false">Linux (Ubuntu)</button>
           </div>
@@ -453,9 +453,9 @@ import { version } from "../commands.mjs";
             <thead><tr><th scope="col">Task</th><th scope="col">MCP time</th><th scope="col">CLI time</th><th scope="col">MCP tokens</th><th scope="col">CLI tokens</th></tr></thead>
             <tbody>
               <!--bench:perf.rows-->
-              <tr><th scope="row">Read 81 cached lines</th><td>0.07 ms</td><td>10.33 ms</td><td>854</td><td>873</td></tr>
-              <tr><th scope="row">12 mixed queries</th><td>16.93 ms</td><td>147.67 ms</td><td>1,800</td><td>1,633</td></tr>
-              <tr><th scope="row">32 reads across 20 files</th><td>1.57 ms</td><td>340.61 ms</td><td>5,254</td><td>5,478</td></tr>
+              <tr><th scope="row">Read 81 cached lines</th><td>0.11 ms</td><td>7.21 ms</td><td>854</td><td>873</td></tr>
+              <tr><th scope="row">12 mixed queries</th><td>21.40 ms</td><td>117.97 ms</td><td>1,800</td><td>1,633</td></tr>
+              <tr><th scope="row">32 reads across 20 files</th><td>3.89 ms</td><td>248.50 ms</td><td>5,254</td><td>5,478</td></tr>
               <!--/bench-->
             </tbody>
           </table>

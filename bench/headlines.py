@@ -34,9 +34,9 @@ import contracts
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 RUN_SAMPLE = "site/assets/run-sample.json"
-SESSION = "bench/results/ai/0.4.35.quick.json"
+SESSION = "bench/results/ai/0.4.36.quick.json"
 # The same check on the release before. It shows how much one run per task varies.
-PREVIOUS_SESSION = "bench/results/ai/0.4.34.quick.json"
+PREVIOUS_SESSION = "bench/results/ai/0.4.35.quick.json"
 SESSION_MODEL = ("gpt-6.1-terra", "Terra 6.1")
 # Six longer tasks on Claude, written by ai_long.py --report --save.
 LONG_SESSION = "bench/results/ai/0.4.34.claude-long.json"
@@ -90,11 +90,11 @@ In the Bykit {session.version} session check, {session.model} at low effort ran 
 | Wall time | {session.raw.time} | {session.new.time} |
 | Correct answers | {session.raw.correct} | {session.new.correct} |
 
-Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new} and the database task from {session.sql.raw} to {session.sql.new}, where the first command without Bykit failed and cost an extra call. The other six tasks differed by {session.rest.max} tokens or less. The log task accounts for {session.log-share} of the uncached saving.
+Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new}, because the summary of the log is short. The trace task used {session.trace.saved} fewer with one call less and the repair task {session.repair.added} more with one call more, so those two nearly cancel out. The other five tasks differed by {session.rest.max} tokens or less. The log task accounts for {session.log-share} of the uncached saving.
 
-The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the repair task made the difference with {session.previous.repair.saved} fewer. Here it used {session.repair.change} tokens. One run per task varies that much, so neither figure predicts your sessions.
+The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the database task made the difference with {session.previous.sql.saved} fewer. Here it used {session.sql.change} tokens. One run per task varies that much, so neither figure predicts your sessions.
 
-[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.35.quick.json) · [How it was run](bench/release-guard.md#v0435)
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.36.quick.json) · [How it was run](bench/release-guard.md#v0436)
 """
 README_LONG = """
 Claude ran a longer check on Bykit {long.version}: six tasks in a generated project with sixteen modules, at low effort. Each ran once with Bykit as `bykit setup --global` installs it and once without.
@@ -106,13 +106,13 @@ These are total tokens, cache reads included. Both sides answered {long.correct}
 [Numeric record](bench/results/ai/0.4.34.claude-long.json) · [Tasks and scoring](docs/ai-compare.md#long-sessions)
 """
 LLMS_HIGHLIGHTS = """\
-## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
+## Verified Benchmark Highlights (Windows Server 2025 x64, tiktoken o200k_base)
 
 Bykit {version} printed {log.bykit.tokens} tokens including the command vs {log.other.tokens} for the direct command ({log.reduction} fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
 Across all platforms, the median saving in command output was {matched.median} across {matched.count} verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
-Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and the log task accounts for {session.log-share} of that difference. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the repair task made the difference with {session.previous.repair.saved} fewer. In this check the first database command without Bykit failed and cost an extra call. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
+Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and the log task accounts for {session.log-share} of that difference. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. With Bykit the trace task used {session.trace.saved} fewer tokens and the repair task {session.repair.added} more. The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the database task made the difference with {session.previous.sql.saved} fewer. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
 
 Longer Claude sessions, Bykit {long.version}: six tasks in a generated project with sixteen modules ran once with Bykit and once without on each model at low effort. Total tokens with Bykit came out {long.haiku.change} on Haiku 5.5, {long.sonnet.change} on Sonnet 5.6 and {long.opus.change} on Opus 5.6. Both sides answered {long.correct} correctly. Single tasks ranged from {long.best} to {long.worst}. One run per task cannot prove a saving.
 
@@ -149,7 +149,8 @@ REQUIRED_MARKERS = {
                                                  "session.raw.tools", "session.new.tools",
                                                  "session.raw.time", "session.new.time",
                                                  "session.previous.version", "session.previous.total-change",
-                                                 "session.previous.repair.saved", "session.repair.change",
+                                                 "session.previous.sql.saved", "session.sql.change",
+                                                 "session.trace.saved", "session.repair.added",
                                                  "long.version", "long-rows", "long.correct", "long.more",
                                                  "long.best", "long.worst"},
     "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median",
@@ -275,12 +276,15 @@ def session_figures(record, previous):
     total, runs, delta = session_totals(record)
     before, _, before_delta = session_totals(previous)
     saved = total["raw"]["fresh"] - total["new"]["fresh"]
-    rest = max(abs(v) for k, v in delta.items() if k not in ("log", "sql"))
-    failed = {key: run["failedCommands"] for key, run in runs.items() if run["failedCommands"]}
-    if not (delta["log"] < 0 and delta["sql"] < 0 and rest < 2000 and saved > 0 and failed == {("sql", "raw"): 1}
+    rest = max(abs(v) for k, v in delta.items() if k not in ("log", "trace", "repair"))
+    calls = {key: runs[key, "new"]["tools"] - runs[key, "raw"]["tools"] for key in ("trace", "repair")}
+    if not (delta["log"] < 0 and rest < 1000 and saved > 0
+            and calls == {"trace": -1, "repair": 1} and delta["trace"] < 0 < delta["repair"]
+            and abs(delta["trace"] + delta["repair"]) < 2000
+            and not any(run["failedCommands"] for run in runs.values())
             and total["new"]["total"] < total["raw"]["total"]
-            and before_delta["repair"] < -10_000 and before["new"]["total"] < before["raw"]["total"]):
-        raise HeadlineError("The session record no longer matches the gains the text describes")
+            and before_delta["sql"] < -10_000 and before["new"]["total"] < before["raw"]["total"]):
+        raise HeadlineError("The session record no longer matches the gains and the loss the text describes")
 
     def change(sums):
         return f"{fixed(100 * (1 - sums['new']['total'] / sums['raw']['total']), 2)}% fewer"
@@ -293,8 +297,9 @@ def session_figures(record, previous):
         "session.rest.max": f"{rest:,}",
         "session.previous.version": previous["version"],
         "session.previous.total-change": change(before),
-        "session.previous.repair.saved": f"{-before_delta['repair']:,}",
-        "session.repair.change": "the same" if not delta["repair"] else f"{abs(delta['repair']):,} {'fewer' if delta['repair'] < 0 else 'more'}",
+        "session.previous.sql.saved": f"{-before_delta['sql']:,}",
+        "session.sql.change": "the same" if not delta["sql"] else f"{abs(delta['sql']):,} {'fewer' if delta['sql'] < 0 else 'more'}",
+        "session.trace.saved": f"{-delta['trace']:,}", "session.repair.added": f"{delta['repair']:,}",
     }
     for arm in ("raw", "new"):
         values[f"session.{arm}.total"] = f"{total[arm]['total']:,}"
@@ -302,8 +307,7 @@ def session_figures(record, previous):
         values[f"session.{arm}.tools"] = f"{total[arm]['tools']:,}"
         values[f"session.{arm}.time"] = f"{fixed(total[arm]['wallMs'] / 1000, 1)} s"
         values[f"session.{arm}.correct"] = f"{total[arm]['correct']}/{len(SESSION_TASKS)}"
-        for key in ("log", "sql"):
-            values[f"session.{key}.{arm}"] = f"{runs[key, arm]['total']:,}"
+        values[f"session.log.{arm}"] = f"{runs['log', arm]['total']:,}"
 
     def words(difference):
         return f"{abs(difference):,} {'fewer' if difference < 0 else 'more'}"

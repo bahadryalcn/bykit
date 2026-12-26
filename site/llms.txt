@@ -76,22 +76,22 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 - `bykit capabilities --json`: Print the machine-readable capability manifest.
 - `bykit stats [--ui | --savings] [--since 7d]`: Review local usage. The savings report compares measured output bytes and estimates tokens at four bytes each. It cannot measure the model bill.
 
-## Verified Benchmark Highlights (Windows 11 x64, tiktoken o200k_base)
+## Verified Benchmark Highlights (Windows Server 2025 x64, tiktoken o200k_base)
 
 Bykit 0.4.36 printed 162 tokens including the command vs 108,044 for the direct command (99.85% fewer) on a synthetic 5,000-test log. The summary kept all three failures and totals. This is a different output and is excluded from rankings.
 
 Across all platforms, the median saving in command output was 15.9% across 220 verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
-Whole AI sessions, Bykit 0.4.35 session check: Terra 6.1 at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were 340,041 without and 308,822 with Bykit (9.18% fewer). Uncached input plus output was 57,441 and 42,319, and the log task accounts for 92% of that difference. Tool calls were 13 and 12, wall time 78.6 s and 70.0 s, and both sides answered 8/8 correctly. The same check on Bykit 0.4.34 came out 8.42% fewer, but there the repair task made the difference with 16,124 fewer. In this check the first database command without Bykit failed and cost an extra call. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
+Whole AI sessions, Bykit 0.4.36 session check: Terra 6.1 at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were 311,494 without and 296,937 with Bykit (4.67% fewer). Uncached input plus output was 52,181 and 37,671, and the log task accounts for 96% of that difference. Tool calls were 12 and 12, wall time 175.8 s and 179.7 s, and both sides answered 8/8 correctly. With Bykit the trace task used 16,371 fewer tokens and the repair task 15,403 more. The same check on Bykit 0.4.35 came out 9.18% fewer, but there the database task made the difference with 15,759 fewer. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
 
 Longer Claude sessions, Bykit 0.4.34: six tasks in a generated project with sixteen modules ran once with Bykit and once without on each model at low effort. Total tokens with Bykit came out 20.8% fewer on Haiku 5.5, 5.1% more on Sonnet 5.6 and 9.8% fewer on Opus 5.6. Both sides answered all 18 correctly. Single tasks ranged from 49.0% fewer to 44.7% more. One run per task cannot prove a saving.
 
 Windows release build compared with other tools. Median wall time over seven timed runs. Tokens include command and output.
 
-- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (72.6 ms), Git --numstat 824 tokens (53.5 ms).
-- **One unified patch:** Bykit 242 tokens (48.9 ms), Git 234 tokens (36.0 ms).
-- **Read one TypeScript method:** Bykit 442 tokens (13.5 ms), Python 485 tokens (32.4 ms).
-- **Table names and counts:** Bykit 23 tokens (26.5 ms), SQLite CLI 46 tokens (44.8 ms).
+- **Per-file additions and deletions across 60 paths:** Bykit 696 tokens (94.4 ms), Git --numstat 824 tokens (67.6 ms).
+- **One unified patch:** Bykit 242 tokens (38.5 ms), Git 234 tokens (28.3 ms).
+- **Read one TypeScript method:** Bykit 442 tokens (13.1 ms), Python 485 tokens (34.0 ms).
+- **Table names and counts:** Bykit 23 tokens (25.7 ms), SQLite CLI 46 tokens (40.1 ms).
 
 Full logs, excerpts, source files, partial output checks and timing-only runs are excluded from rankings.
 

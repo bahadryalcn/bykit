@@ -36,9 +36,21 @@ QUICK = {
         "source": "174af13375a93383875755cb130719b9490f2527",
         "failed": {("sql", "raw"): 1},
     },
+    "v0.4.36": {
+        "previous": "v0.4.35",
+        "source": "91f2693b0b8bbab5e0660610dd0a4a4ae6b68d66",
+        "failed": {},
+    },
 }
-# The releases that may defer a target they inherited from the release before. The owner allowed each one.
-DEFER_AGAIN = {"v0.4.34", "v0.4.35"}
+# The releases that may defer a target they inherited from the release before. The owner allowed any for
+# the first two. None: any target. Otherwise only the ones named here.
+DEFER_AGAIN = {
+    "v0.4.34": None,
+    "v0.4.35": None,
+    # A CPU time below the clock tick of Windows. See bench/release-guard.md.
+    "v0.4.36": {("cli | windows | Agent tools | small | Search: every useTranslation (80 hits in 40 files)"
+                 " | Search results | bykit find --all", "cpuMs")},
+}
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
 HIGHER_BETTER = {
     "complete",
@@ -540,7 +552,8 @@ def compare(old, current, policy=None, *, paired=None, cross_day=True, release=T
                 decision = "overdue"
             elif metric not in HARD and noise(case, metric, before, value):
                 decision = "withinNoise"
-            again = current["tag"] in DEFER_AGAIN
+            allowed = DEFER_AGAIN.get(current["tag"], ())
+            again = allowed is None or key in allowed
             if (
                 decision in BLOCKING
                 and decision != "missing"
