@@ -41,6 +41,11 @@ QUICK = {
         "source": "91f2693b0b8bbab5e0660610dd0a4a4ae6b68d66",
         "failed": {},
     },
+    "v0.4.37": {
+        "previous": "v0.4.36",
+        "source": "6d697ff13213f09db8130a606e5dc4dd9fa4009a",
+        "failed": {},
+    },
 }
 # The releases that may defer a target they inherited from the release before. The owner allowed any for
 # the first two. None: any target. Otherwise only the ones named here.
@@ -50,6 +55,8 @@ DEFER_AGAIN = {
     # A CPU time below the clock tick of Windows. See bench/release-guard.md.
     "v0.4.36": {("cli | windows | Agent tools | small | Search: every useTranslation (80 hits in 40 files)"
                  " | Search results | bykit find --all", "cpuMs")},
+    # The digest ends with the path of its log, which is longer on the runner than on the reference PC.
+    "v0.4.37": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
 }
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
 HIGHER_BETTER = {
@@ -82,9 +89,9 @@ PAIRED = {
     "p95Ms": ("ms", 100),
     "tokens": ("tokens", 10),
 }
-# The output of these commands holds a random log name, a port or a temp path, so its token count
-# moves by a few between two runs of one build. Any other token count is decided from the reports.
-VARYING = re.compile(r" \| bykit (?:run --|shot |serve\b)")
+# The output of these commands holds a random log name, a port, a temp path or request durations, so its
+# token count moves by a few between two runs of one build. Any other token count is decided from the reports.
+VARYING = re.compile(r" \| bykit (?:run --|shot |serve\b)| \| Network trace \| bykit page ")
 PAIRED_FORMAT = "bykit-paired-1"
 SIDES = ("reference", "candidate")
 BLOCKING = ("missing", "blocked", "overdue", "confirmed", "unresolved", "needsPaired")

@@ -215,6 +215,9 @@ class EvidenceChecks(unittest.TestCase):
         more = guard.compare(old, new, paired=runs([100, 101, 102] * 10, [101, 102, 103] * 10))
         self.assertEqual(decisions(more), {"tokens": "confirmed"})
         self.assertEqual(decisions(guard.compare(old, new)), {"tokens": "unresolved"})
+        trace = "cli | windows | Agent tools | single | Network | Network trace | bykit page (1 call)"
+        self.assertTrue(guard.pairable(trace, "tokens"))  # it prints request durations
+        self.assertFalse(guard.pairable(trace.replace("Network trace", "Page probe"), "tokens"))
         # A command whose output is always the same is still decided from the reports.
         fixed = [{"tag": tag, "rows": {CASE: {"tokens": n}}} for tag, n in (("v0.4.34", 100), ("v0.4.35", 101))]
         self.assertEqual(decisions(guard.compare(*fixed)), {"tokens": "blocked"})

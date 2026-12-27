@@ -43,7 +43,7 @@ class HeadlineTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION, H.PREVIOUS_SESSION, H.LONG_SESSION]:
+            for path in H.FILES + [H.DATA, H.RUN_SAMPLE, H.SESSION, H.PREVIOUS_SESSION, H.FIRST_SESSION, H.LONG_SESSION]:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, root / path)
             self.assertEqual(H.stale_pages(root, H.DATA), [])
@@ -89,22 +89,24 @@ class HeadlineTests(unittest.TestCase):
             H.readme_runs(sample)
 
     def test_session_figures_come_from_the_record_and_keep_the_loss(self):
-        record, previous = (json.loads((ROOT / path).read_bytes()) for path in (H.SESSION, H.PREVIOUS_SESSION))
-        values = H.session_figures(record, previous)
-        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["311,494", "296,937"])
-        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["52,181", "37,671"])
-        self.assertEqual(values["session.total-change"], "4.67% fewer")
-        self.assertEqual(values["session.log-share"], "96%")
-        # The loss and the result of the release before stay next to it.
-        self.assertEqual(values["session.repair.added"], "15,403")
-        self.assertEqual(values["session.previous.total-change"], "9.18% fewer")
-        self.assertEqual(values["session.previous.sql.saved"], "15,759")
-        self.assertIn("9.18% fewer", "\n".join(values["readme-session"]))
+        record, previous, first = (json.loads((ROOT / path).read_bytes())
+                                   for path in (H.SESSION, H.PREVIOUS_SESSION, H.FIRST_SESSION))
+        values = H.session_figures(record, previous, first)
+        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["310,409", "281,373"])
+        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["52,417", "37,366"])
+        self.assertEqual(values["session.total-change"], "9.35% fewer")
+        self.assertEqual(values["session.log-share"], "92%")
+        self.assertEqual(values["session.count.saved"], "14,662")
+        # The loss in the first round and the result of the release before stay next to it.
+        self.assertEqual(values["session.first.total-change"], "12.34% more")
+        self.assertEqual(values["session.previous.total-change"], "4.67% fewer")
+        for figure in ("12.34% more", "4.67% fewer"):
+            self.assertIn(figure, "\n".join(values["readme-session"]))
         self.assertEqual(len(values["session-rows"]), 9)
-        self.assertIn("15,403 more", values["session-rows"][2])
+        self.assertIn("449 more", values["session-rows"][2])
         record["cases"]["gpt-6.1-terra"]["lookup"]["new"][0][1] = 90_000
         with self.assertRaisesRegex(H.HeadlineError, "no longer matches"):
-            H.session_figures(record, previous)
+            H.session_figures(record, previous, first)
 
     def test_long_claude_figures_name_the_model_that_lost(self):
         record = json.loads((ROOT / H.LONG_SESSION).read_bytes())

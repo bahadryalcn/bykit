@@ -269,6 +269,8 @@ class ReleaseChecks(unittest.TestCase):
         # v0.4.36 may defer one CPU time that is below the clock tick of Windows, and nothing else.
         self.assertEqual([(case.split(" | ")[-1], metric) for case, metric in guard.DEFER_AGAIN["v0.4.36"]],
                          [("bykit find --all", "cpuMs")])
+        self.assertEqual([(case.split(" (")[0], metric) for case, metric in guard.DEFER_AGAIN["v0.4.37"]],
+                         [("perf | run noisy test output digest", "tokens")])
         # Over its limit, or a lost check: no exception.
         with self.assertRaises(ValueError):
             guard.compare(passed, release("v0.4.34", 111), policy)

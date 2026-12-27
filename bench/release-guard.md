@@ -7,6 +7,69 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.37
+
+This release uses the **16-prompt check** again. Terra 6.1 at low effort ran
+eight tasks once with Bykit and once without, alternating which arm ran first.
+All 16 answers were correct and no command failed. The control had no Bykit
+calls. The enabled arm made 15, at least one per task.
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 310,409 | 281,373 |
+| Uncached input plus output | 52,417 | 37,366 |
+| Wall time | 106.641 s | 114.891 s |
+| Tool calls | 12 | 11 |
+
+Total tokens came out 9.35% fewer, against 4.67% in the same check on 0.4.36.
+The log task used 13,828 fewer because of a shorter result. The count task used
+14,662 fewer because the control made a second call. The other six stayed within
+987 tokens of the control. This is a single round with one model, so it measures
+neither billing nor typical savings. The PC was busy with other work, so the wall
+times say little. The [numeric record](results/ai/0.4.37.quick.json) has every task.
+
+**It was the second round.** The first, on the build of commit `8d13e9d`, came
+out 12.34% more with Bykit: 332,022 tokens against 295,557. The short guide for
+host applications had lost its lines for counting and SQL, and the model made
+one call more in each of three tasks. Commit `6d697ff` puts them back. While
+looking for the cause, 28 more prompts ran on development builds. They are not
+part of either table. The [first round](results/candidates/0.4.37/8d13e9d/README.md)
+is kept with its numbers.
+
+**The machine preflight found no large slowdown.** 0.4.37 ran side by side with
+0.4.32 to 0.4.36, call by call, at least twice for each case. 477 measurements
+over a limit between the reports did not come back there. Five did, all on
+Windows and all small. Three of the four targets due from 0.4.36 are cleared.
+The [six exceptions](exceptions/v0.4.37.json) keep their original targets due at
+the next stable release:
+
+- CPU time of eight raw patch edits in a row: 75.3 ms against 68.5 ms for 0.4.32,
+  in 365 calls each over four runs. The difference of 6.7 ms has a standard error
+  of 2.6, so a small increase since 0.4.32, about 0.8 ms per edit, cannot be ruled
+  out. Against 0.4.36 it was 0.9 ms with a standard error of 2.5. The same edits
+  as a JSON plan did not change.
+- CPU time of three short commands, in 400 calls each: a TOML edit with 9.7 ms
+  against 8.6 for 0.4.36, `find --count --all` with 17.1 against 16.8 for 0.4.32,
+  and a regular expression search with 17.7 against 16.9 for 0.4.36. Windows
+  counts CPU time in ticks of 15.6 ms. Median wall times stayed within 0.3 ms
+  for the first two.
+- The 90th percentile of a YAML edit. It was 0 to 34 ms higher than for 0.4.32 in
+  all four runs. These are the calls that wait for the disk. The medians were
+  within 0.4 ms.
+- The digest of a noisy test run: 175 tokens against 173. It ends with the path of
+  its log, which is longer on the runner. This target was inherited. The guard
+  lets this release defer it, and no other inherited one.
+
+The large `replace` (4,000 files, 800 changed) ran on the reference PC, because it
+does not finish on a hosted runner. In two runs of 100 calls it was faster than
+0.4.32 in one and slower in the other. Its medians were 3 to 12% higher than those
+of 0.4.36, with CPU time between 4% lower and 3% higher and other work on the disk.
+The code of `replace`, `edit`, `json` and `find` did not change since 0.4.36.
+
+The Windows report was made on a GitHub-hosted runner with Windows Server 2025
+again. Its times do not compare with those of the reference PC in 0.4.35 and
+earlier.
+
 ## v0.4.36
 
 This release uses the **16-prompt check** again. Terra 6.1 at low effort ran
@@ -263,9 +326,10 @@ failed commands, tool calls and missing cases are decided from the reports as
 before. Model wall time cannot be paired and also stays as before.
 
 Token counts are decided from the reports too, with one exception since
-0.4.35. `bykit run --`, `shot` and `serve` print a random log name, a port or
-a temporary path, so the same executable differs by a few tokens between two
-runs. For these three commands an excess asks for paired runs like a time does.
+0.4.35. `bykit run --`, `shot`, `serve` and, since 0.4.37, the network trace of
+`page` print a random log name, a port, a temporary path or request durations,
+so the same executable differs by a few tokens between two runs. For these
+commands an excess asks for paired runs like a time does.
 It is `confirmed` if the average count over at least 10 calls per executable
 is higher by half a token or more in both runs. That limit is stricter than
 one token in a report, and no other token count gets this treatment.

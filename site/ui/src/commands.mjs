@@ -9,7 +9,7 @@ export const groups = [
   ['Diagnose failures', 'run diagnose check log'],
   ['Inspect data', 'json sql env'],
   ['Test a local app', 'http page shot port serve wait'],
-  ['Connect an agent', 'batch mcp daemon setup init hook doctor capabilities stats ask'],
+  ['Connect an agent', 'batch mcp daemon setup init hook doctor update capabilities stats ask'],
 ].map(([title, names]) => ({ title, commands: names.split(' ').map(name => {
   const pattern = new RegExp('`bykit ' + name + '\\b([^`]+)?`');
   const line = guide.split('\n').find(s => s.startsWith('- `bykit ') && pattern.test(s));

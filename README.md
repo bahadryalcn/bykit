@@ -48,21 +48,21 @@ This is not what you save in an AI session. Prompts, tool schemas, model replies
 
 <!--bench:readme-session-->
 
-In the Bykit 0.4.36 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
+In the Bykit 0.4.37 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
 
 | Eight tasks | Without Bykit | With Bykit |
 | --- | ---: | ---: |
-| Total tokens, cache reads included | 311,494 | 296,937 |
-| Uncached input plus output | 52,181 | 37,671 |
-| Tool calls | 12 | 12 |
-| Wall time | 175.8 s | 179.7 s |
+| Total tokens, cache reads included | 310,409 | 281,373 |
+| Uncached input plus output | 52,417 | 37,366 |
+| Tool calls | 12 | 11 |
+| Wall time | 106.6 s | 114.9 s |
 | Correct answers | 8/8 | 8/8 |
 
-Total tokens came out 4.67% fewer with Bykit. The log task went from 43,231 to 29,205, because the summary of the log is short. The trace task used 16,371 fewer with one call less and the repair task 15,403 more with one call more, so those two nearly cancel out. The other five tasks differed by 263 tokens or less. The log task accounts for 96% of the uncached saving.
+Total tokens came out 9.35% fewer with Bykit. The log task went from 43,067 to 29,239, because the summary of the log is short. The count task used 14,662 fewer, because the model made a second call without Bykit. The other six tasks differed by 987 tokens or less. The log task accounts for 92% of the uncached saving.
 
-The same check on Bykit 0.4.35 came out 9.18% fewer, but there the database task made the difference with 15,759 fewer. Here it used 38 fewer tokens. One run per task varies that much, so neither figure predicts your sessions.
+This was the second round. The first, on an earlier build of this version, came out 12.34% more: its short guide had lost the lines for counting and SQL, and the model made extra calls. Those lines are back. The same check on Bykit 0.4.36 came out 4.67% fewer. One run per task varies that much, so none of these figures predicts your sessions.
 
-[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.36.quick.json) · [How it was run](bench/release-guard.md#v0436)
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.37.quick.json) · [How it was run](bench/release-guard.md#v0437)
 
 <!--/bench-->
 
@@ -91,7 +91,7 @@ Bykit helps when the plain command would print far more than the agent needs: a 
 
 [![Windows token counts for search, package scripts, SQLite, diff stats and one patch. See the data table below.](assets/readme-benchmarks.svg)](https://bykit.bycoda.codes/benchmarks.html#by-command)
 
-For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.36<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
+For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.37<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
 
 [All <!--bench:rows-->865<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [Methodology](docs/benchmarks.md) · [Download JSON](site/assets/benchmark-data.json)
 
@@ -104,16 +104,16 @@ Each row compares the same workload on Windows Server 2025 x64, on a GitHub-host
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 78.92 ms | 99.65 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 9.44 ms | 57.56 ms |
-| Read a method with line numbers | Python | 442 | 485 | 13.08 ms | 33.95 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 12.51 ms | 33.95 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 25.69 ms | 40.09 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 94.43 ms | 67.55 ms |
-| Read one unified patch | Git | 242 | 234 | 38.53 ms | 28.33 ms |
-| Replace text in 800 files with a report | Python in place | 21 | 66 | 5,756.18 ms | 755.19 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 5,756.18 ms | 5,166.56 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 7,095.81 ms | 755.19 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 37.16 ms | 42.15 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 5.85 ms | 35.61 ms |
+| Read a method with line numbers | Python | 442 | 485 | 7.68 ms | 20.29 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 7.55 ms | 20.29 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 17.07 ms | 24.35 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 43.22 ms | 31.04 ms |
+| Read one unified patch | Git | 242 | 234 | 22.79 ms | 16.93 ms |
+| Replace text in 800 files with a report | Python in place | 21 | 66 | 5,803.32 ms | 324.17 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 5,803.32 ms | 5,516.41 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 6,436.04 ms | 324.17 ms |
 
 <!--/bench-->
 
