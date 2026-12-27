@@ -1111,7 +1111,11 @@ def main() -> int:
                 env,
                 runs,
                 warm,
-                check_fn=lambda o, e, c: "100:" in o and "180:" in o,
+                # Every line of the range, plain or, up to 0.4.36, behind its number.
+                check_fn=lambda o, e, c: (
+                    [re.sub(r"^\d+: ?", "", line) for line in o.splitlines()[:82] if line != "100:180"][:81]
+                    == big_full.splitlines()[99:180]
+                ),
                 baseline_text=big_full,
                 baseline_label="full file read",
             )
