@@ -23,21 +23,14 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
     for (role, limit) in [("owner", 183), ("child", 148)] {
         let hint = guidance[role].as_str().unwrap();
         assert!(hint.len() <= limit);
-        assert!(hint.contains("bykit find -c -e RE -e RE DIR"));
-        assert!(hint.contains("bykit json F [K]"));
-        assert!(hint.contains("bykit run -- CMD"));
-        assert!(hint.contains("bykit log F.log\nbykit sql DB --discover or SQL"));
-        assert!(hint.contains("\nbykit diff --tree\n"));
-        // `inspect` is for a function name already known: it does not open the guidance.
-        assert!(hint.contains("\nbykit inspect FN -d\n"));
-        assert!(!hint.contains("Code 1st"));
+        // The commands to replace come first.
+        assert!(hint.starts_with("Use bykit, not cat/sed/head/grep/rg/Get-Content:\n"));
+        assert!(hint.contains("\nbykit find 'A|B' DIR\nbykit read F G:10-80\n"));
+        assert!(hint.contains("\nbykit json F [K]\nbykit log F.log\nbykit run -- CMD"));
         assert!(hint.lines().all(|line| installed.contains(line)));
     }
     let owner = guidance["owner"].as_str().unwrap();
-    assert!(owner.starts_with(
-        "Count: bykit find -c -e RE -e RE DIR -t EXT\nbykit read F 'D/*/F'\nbykit inspect FN -d\n"
-    ));
-    assert!(owner.contains("bykit sql DB --discover or SQL\nbykit diff --tree"));
+    assert!(owner.contains("\nbykit read F -s NAME NAME2\n"));
     p.bykit()
         .args(["setup", "--print-instructions", "--uninstall"])
         .assert()
@@ -61,7 +54,7 @@ fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
             .success();
         let text = project.read("AGENTS.md");
         assert!(text.starts_with("Owner rules\n"));
-        assert_eq!(text.matches("bykit find -c -e RE -e RE DIR").count(), 1);
+        assert_eq!(text.matches("bykit find -c -e RE DIR").count(), 1);
         assert_eq!(text.matches("<!-- bykit:start -->").count(), 1);
         project.bykit().arg("init").assert().success();
         assert_eq!(project.read("AGENTS.md"), text);
@@ -1169,7 +1162,7 @@ fn global_all_installs_idempotently_and_uninstalls_preserving_foreign_state_with
     assert!(grok_toml.contains("bykit hook grok"), "{grok_toml}");
     assert!(env
         .read_home(".grok/AGENTS.md")
-        .contains("bykit inspect FN -d"));
+        .contains("bykit read F -s NAME NAME2"));
 
     assert_eq!(
         env.json_home(".gemini/config/mcp_config.json")["mcpServers"]["bykit"],
@@ -1515,28 +1508,27 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.starts_with("<!-- bykit:start -->\n"));
     assert!(claude_md.ends_with("<!-- bykit:end -->\n"));
     assert!(!claude_md.contains("native"));
-    let json = claude_md.find("bykit json F [K]").unwrap();
-    let search = claude_md.find("bykit find NAME FILE").unwrap();
-    assert!(claude_md.contains("bykit find -c -e RE -e RE DIR"));
-    assert!(claude_md.contains("Skip tool search. Stop when done."));
-    assert!(claude_md.contains("No key = all. / literal."));
-    // Joining and the one-call lookup of a function come first.
-    assert!(claude_md
-        .contains("Stop when done.\nJoin steps. Function: bykit inspect FN -d; bykit read A B\n"));
-    assert!(!claude_md.contains("Code 1st"));
+    // Joining and the commands to replace come first, then one line per job.
+    assert!(claude_md.starts_with(
+        "<!-- bykit:start -->\nJoin all steps in one command. Use bykit, not cat/sed/head/grep/rg/Get-Content:\n"
+    ));
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
-    let files = claude_md.find("bykit read F 'D/*/F'").unwrap();
-    let body = claude_md.find("bykit read F -s NAME").unwrap();
-    assert!(files < json && json < search && search < body);
-    assert!(claude_md.contains("Join steps. "));
-    assert!(!claude_md.contains("bykit_batch"));
-    assert!(claude_md.find("bykit sql DB --discover or SQL").unwrap() < files);
-    assert!(claude_md.contains("bykit diff --tree"));
-    assert!(claude_md.find("bykit log F.log").unwrap() < files);
-    assert!(claude_md.contains("bykit replace OLD NEW PATH --apply"));
-    assert!(!claude_md.contains("bykit_sql"));
-    assert!(claude_md.contains("bykit run -- CMD"));
-    assert!(claude_md.contains("--detach --name N"));
+    for line in [
+        "Search: bykit find 'A|B' DIR",
+        "Files, lines: bykit read F G:10-80",
+        "Functions: bykit read F -s NAME NAME2",
+        "Count: bykit find -c -e RE DIR",
+        "Replace: bykit replace OLD NEW PATH --apply",
+        "JSON: bykit json F [K]",
+        "SQL: bykit sql DB --discover or SQL",
+        "Log: bykit log F.log",
+        "Changes: bykit diff --tree",
+        "Tests: bykit run -- CMD",
+        "Stop when done.",
+    ] {
+        assert!(claude_md.lines().any(|l| l == line), "{line}: {claude_md}");
+    }
+    assert!(!claude_md.contains("bykit_"));
     assert!(!claude_md.contains("ToolSearch"));
     assert!(!claude_md.contains("mcp__"));
     assert_eq!(
@@ -1625,10 +1617,10 @@ fn project_only_setup_manages_marked_instructions_and_uninstalls_cleanly() {
     assert_eq!(agents_md.matches("<!-- bykit:start -->").count(), 1);
     assert!(project
         .read("CLAUDE.md")
-        .contains("Join steps. Function: bykit inspect FN -d; bykit read A B"));
+        .contains("Join all steps in one command. Use bykit, not cat/"));
     assert!(project
         .read("GEMINI.md")
-        .contains("Join steps. Function: bykit inspect FN -d; bykit read A B"));
+        .contains("Join all steps in one command. Use bykit, not cat/"));
 
     // Idempotent second run.
     let second = project.setup(&[
@@ -1709,7 +1701,7 @@ fn antigravity_cli_global_migrates_only_owned_hooks_and_keeps_disabled_state() {
     );
     assert!(env
         .read_home(".gemini/GEMINI.md")
-        .contains("Skip tool search. Stop when done."));
+        .contains("Join all steps in one command. Use bykit, not cat/"));
     hooks["bykit"]["enabled"] = json!(false);
     hooks["my-hook"] = json!({"enabled":false});
     env.write_home(path, &hooks.to_string());

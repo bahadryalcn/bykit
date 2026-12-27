@@ -262,7 +262,9 @@ pub fn read_many(
     for (path, inline) in specs {
         let shown = crate::files::display(path);
         if let Some(range) = inline.as_deref().or(lines) {
-            last_unnumbered = numbers == Some(false);
+            // The header has the first line, and a tag comes with its numbered lines.
+            let numbered = numbers.unwrap_or(tag);
+            last_unnumbered = !numbered;
             let (start, end) = line_range(range)?;
             let snapshot = match rev.map(|rev| at_revision(path, rev)).transpose() {
                 Ok(snapshot) => snapshot,
@@ -271,14 +273,7 @@ pub fn read_many(
                     continue;
                 }
             };
-            let body = read_range(
-                path,
-                (start, end),
-                tag,
-                snapshot.as_ref(),
-                numbers.unwrap_or(true),
-                false,
-            );
+            let body = read_range(path, (start, end), tag, snapshot.as_ref(), numbered, false);
             match body {
                 Ok(body) => parts.push(format!("==> {shown}:{start}-{end} <==\n{}", body.text)),
                 Err(error) => unread.push(Unread::new(path, rev, error)),

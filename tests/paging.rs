@@ -86,7 +86,11 @@ fn pages_of(s: &Sandbox, base: &[&str], budget: &str) -> Vec<String> {
 fn pages_break_on_lines_fit_budget_and_reassemble() {
     let s = Sandbox::new();
     hundred_lines(&s);
-    let pages = pages_of(&s, &["read", "lines.txt", "--lines", "1:100"], "200");
+    let pages = pages_of(
+        &s,
+        &["read", "lines.txt", "--lines", "1:100", "--line-numbers"],
+        "200",
+    );
     assert!(pages.len() > 3);
     let count = pages.len();
     let mut joined = Vec::new();
@@ -142,8 +146,8 @@ fn long_line_is_clipped_not_split() {
     s.write("wide.txt", format!("{}\nshort\n", "x".repeat(1000)));
     let text = s.output(&["read", "wide.txt", "--lines", "1:2", "--budget", "100"]);
     assert!(text.chars().count() <= 100, "{text}");
-    assert!(text.starts_with("1: xxx"));
-    assert!(text.lines().next().unwrap().ends_with('…'));
+    assert!(text.starts_with("1:2\nxxx"), "{text}");
+    assert!(text.lines().nth(1).unwrap().ends_with('…'));
     assert!(text.matches('x').count() < 100);
 }
 

@@ -81,11 +81,11 @@ fn an_inline_range_reads_like_lines() {
     for spec in ["a.txt:3-4", "a.txt:3:4"] {
         let (code, text) = s.run(&["read", spec], None);
         assert_eq!(code, 0, "{text}");
-        assert_eq!(text, "3: line 3\n4: line 4\n", "{spec}");
+        assert_eq!(text, "3:4\nline 3\nline 4\n", "{spec}");
     }
     // The same as before for the flag.
     let (code, text) = s.run(&["read", "a.txt", "--lines", "3:4"], None);
-    assert_eq!((code, text.as_str()), (0, "3: line 3\n4: line 4\n"));
+    assert_eq!((code, text.as_str()), (0, "3:4\nline 3\nline 4\n"));
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn an_absolute_windows_style_path_keeps_its_drive_letter() {
     let absolute = absolute.to_str().unwrap();
     let (code, text) = s.run(&["read", &format!("{absolute}:2-3")], None);
     assert_eq!(code, 0, "{text}");
-    assert_eq!(text, "2: line 2\n3: line 3\n");
+    assert_eq!(text, "2:3\nline 2\nline 3\n");
 }
 
 #[test]
@@ -108,14 +108,14 @@ fn several_files_each_get_a_section() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text,
-        "==> a.txt:9-10 <==\n9: line 9\n10: line 10\n\n==> src/b.txt:1-2 <==\n1: line 1\n2: line 2\n"
+        "==> a.txt:9-10 <==\nline 9\nline 10\n\n==> src/b.txt:1-2 <==\nline 1\nline 2\n"
     );
     // A file without its own range takes --lines.
     let (code, text) = s.run(&["read", "a.txt", "src/b.txt:5-5", "--lines", "1:1"], None);
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text,
-        "==> a.txt:1-1 <==\n1: line 1\n\n==> src/b.txt:5-5 <==\n5: line 5\n"
+        "==> a.txt:1-1 <==\nline 1\n\n==> src/b.txt:5-5 <==\nline 5\n"
     );
 }
 
@@ -133,7 +133,7 @@ fn a_wrong_path_does_not_hide_the_other_files() {
     assert_eq!(
         text,
         "not read: no/*.txt (no file matches), . (is a directory; use --outline to list its declarations)\n\
-         ==> a.txt <==\none\n\n==> src/b.txt:1-1 <==\n1: two\n"
+         ==> a.txt <==\none\n\n==> src/b.txt:1-1 <==\ntwo\n"
     );
     let (code, text) = s.run(&["read", "a.txt", "gone.txt", "--json"], None);
     assert_eq!(code, 1, "{text}");
@@ -197,7 +197,7 @@ fn several_files_share_one_page_stream_without_forcing_all() {
     assert_eq!(text, "==> a.txt <==\none\ntwo\n\n==> b.txt <==\nthree\n");
     let (code, text) = s.run(&["read", "a.txt:2-2", "b.txt"], None);
     assert_eq!(code, 0, "{text}");
-    assert_eq!(text, "==> a.txt:2-2 <==\n2: two\n\n==> b.txt <==\nthree\n");
+    assert_eq!(text, "==> a.txt:2-2 <==\ntwo\n\n==> b.txt <==\nthree\n");
     s.write("b.txt", "three\n\n");
     let (code, plain) = s.run(&["read", "a.txt", "b.txt"], None);
     assert_eq!(code, 0, "{plain}");
@@ -265,7 +265,7 @@ fn an_explicit_range_is_not_cut_at_the_default_page() {
         let (code, output) = s.run(args, None);
         assert_eq!(code, 0, "{output}");
         assert!(!output.contains("next: --page 2"), "{args:?}: {output}");
-        assert!(output.contains("200: 0200 "), "{args:?}");
+        assert!(output.contains("\n0200 "), "{args:?}");
     }
     // --budget still wins.
     let (code, output) = s.run(&["read", "big.txt:1-200", "--budget", "4000"], None);

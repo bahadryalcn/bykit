@@ -77,8 +77,10 @@ fn read_only_text_and_ranges_keep_encoding_and_line_endings() {
         let (code, lines) = s.read(&["mixed.txt", "--lines", "2:9"]);
         assert_eq!(
             (code, lines.as_str()),
-            (0, "2: beta\n3: \n4: third\r\n5: omega\r\n")
+            (0, "2:5\nbeta\n\nthird\r\nomega\r\n")
         );
+        let (_, lines) = s.read(&["mixed.txt", "--lines", "2:9", "--line-numbers"]);
+        assert_eq!(lines, "2: beta\n3: \n4: third\r\n5: omega\r\n");
         let (code, tagged) = s.read(&["mixed.txt", "--lines", "2:5", "--tag"]);
         assert_eq!(code, 0, "{tagged}");
         assert!(
@@ -88,7 +90,7 @@ fn read_only_text_and_ranges_keep_encoding_and_line_endings() {
         let (code, json) = s.read(&["mixed.txt", "--lines", "4:5", "--json"]);
         assert_eq!(code, 0, "{json}");
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(json["output"], "4: third\r\n5: omega\r");
+        assert_eq!(json["output"], "4:5\nthird\r\nomega\r");
     }
     s.write("empty.txt", "");
     assert_eq!(

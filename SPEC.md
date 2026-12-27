@@ -398,7 +398,7 @@ Apply many exact replacements across many files in one call. Input as JSON on st
   the patch can be fixed without reading the file again. The agent names a long block by
   its two ends instead of copying it into `old`.
 - Line form: `{ "path", "lines": "A:B", "new": "…" }` replaces lines A through B
-  (1-based, inclusive, also `A-B`, numbered as `bykit read --lines` shows them); a `new`
+  (1-based, inclusive, also `A-B`, as in `bykit read --lines`); a `new`
   without a final newline gets one when text follows. Later line edits in the same plan
   see the file as earlier edits left it. No anchor text, so no escaping to get wrong.
   An optional `"tag"` from `bykit read --lines A:B --tag` checks the same numbered
@@ -908,8 +908,8 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   footer gives the total page count (`outline + first lines · 7 pages · full text: --page 1`).
 - Use `--line-numbers` to show source line numbers or `--no-line-numbers` to hide them.
   Choose at most one. With neither flag, short whole files and whole-file `--all` reads
-  stay plain. Ranges, outlines and explicit pages keep their numbers. One declaration
-  (`--symbol` or `--at`) is compact, as described next.
+  stay plain. Outlines, explicit pages and tagged ranges keep their numbers. One declaration
+  (`--symbol` or `--at`) or line range is compact, as described next.
   Either flag on a whole file selects source directly, skipping the automatic overview.
   Page footers still report source positions. File headings, tags and source text stay
   intact. Outline filters always match the numbered entries. For `--around`, explicit
@@ -924,10 +924,10 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   (`app/[id]/*.ts`).
 - Paths in printed commands are quoted when a POSIX shell or PowerShell would change them, in
   double quotes unless the path holds a character that keeps its meaning there.
-- `--symbol NAME` and `--at LINE` put the declaration's 1-based inclusive `A:B` range
-  above its unnumbered source, unless a line-number flag chooses another format:
+- `--symbol NAME`, `--at LINE` and `--lines A:B` put the 1-based inclusive `A:B` range
+  above the unnumbered source, unless a line-number flag chooses another format:
   `--line-numbers` numbers every line and `--no-line-numbers` drops the heading too.
-  MCP and batch reads with `symbol` or `at` do the same when `line_numbers` is omitted.
+  MCP and batch reads with `symbol`, `at` or `lines` do the same when `line_numbers` is omitted.
   CLI `--compact` (`-c`) asks for this format by name, as in
   `bykit read src/main.rs -cs main`. The heading repeats
   on each page. The footer reports the lines shown on that page. The range stays
@@ -1065,7 +1065,8 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
   rules of their own.
 - Markdown: `#` lines in fenced code blocks (`` ``` `` or `~~~`, closed or up to the end
   of the file) are not headings, in the outline and for the end of a section.
-- `--lines A:B`: that range with line numbers. Add `--tag` to put `tag: HEX`
+- `--lines A:B`: that range, unnumbered below its `A:B` heading: a number on every line made
+  it about 10% longer than `sed -n`. Add `--tag` for numbered lines with `tag: HEX`
   on the first line of the output. Tagged ranges must exist in full. The 16
   lowercase hex digits encode a 64-bit FNV-1a hash of the original on-disk bytes
   of lines A through B, inclusive. LF and CRLF count as stored, and the last

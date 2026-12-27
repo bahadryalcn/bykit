@@ -1320,7 +1320,7 @@ fn range_reads_keep_page_hints_only_when_rendered() {
         "export function demo() {\r\n  const x = 4;\r\n  return x;\r\n}\r\n",
     )
     .unwrap();
-    let expected = "1: export function demo() {\n2:   const x = 4;";
+    let expected = "1:2\nexport function demo() {\n  const x = 4;";
     let mut server = Server::start(dir.path(), &[]);
     let args = json!({"path":"demo.ts","lines":"1:2"});
     assert_eq!(server.text("bykit_read", args.clone()), expected);
@@ -1364,8 +1364,8 @@ fn range_reads_preserve_empty_lines_encodings_and_past_end_diagnostics() {
     let mut server = Server::start(dir.path(), &[]);
     for path in ["utf8.txt", "wide.txt"] {
         for (lines, expected) in [
-            ("2:2", "2: "),
-            ("2:20", "2: \n3: üç\n4: son\r"),
+            ("2:2", "2:2\n"),
+            ("2:20", "2:4\n\nüç\nson\r"),
             ("5:6", "0 lines: 5-6 is past the end (the file has 4 lines)"),
         ] {
             assert_eq!(
@@ -1405,7 +1405,7 @@ fn read_numbering_is_optional_per_tool_and_batch_item() {
     );
     assert_eq!(
         server.text("bykit_read", json!({"path":"test.py","lines":"2:2"})),
-        "2:     pass"
+        "2:2\n    pass"
     );
     let items = server.text(
         "bykit_batch",

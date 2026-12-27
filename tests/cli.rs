@@ -924,7 +924,7 @@ fn read_whole_range_outline_and_symbol_languages() {
         .get_output()
         .stdout
         .clone();
-    assert_eq!(String::from_utf8(out).unwrap(), "2:   return 1;\n3: }\n");
+    assert_eq!(String::from_utf8(out).unwrap(), "2:3\n  return 1;\n}\n");
     s.cmd()
         .args(["read", "a.ts", "--lines", "0:2"])
         .assert()

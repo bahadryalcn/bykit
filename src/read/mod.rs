@@ -692,7 +692,7 @@ pub fn compact_heading(body: &mut Body) {
     }
 }
 
-/// One declaration (`symbol` or `at`) is compact unless `numbers` chooses a format: its
+/// One declaration or line range is compact unless `numbers` or a tag chooses a format: its
 /// range once, then plain source. A number on every line costs more and says no more.
 #[allow(clippy::too_many_arguments)]
 pub fn read(
@@ -707,7 +707,8 @@ pub fn read(
     opts: &Opts,
     numbers: Option<bool>,
 ) -> Result<Body> {
-    let compact = numbers.is_none() && (symbol.is_some() || at.is_some());
+    let compact =
+        numbers.is_none() && !tag && (symbol.is_some() || at.is_some() || range.is_some());
     let numbers = if compact { Some(false) } else { numbers };
     let mut body = read_as(
         path, range, tag, symbol, at, outline, pattern, rev, opts, numbers,

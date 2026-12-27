@@ -45,7 +45,7 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 - `bykit context TASK [PATH...] [--max-tokens N]`: Rank source snippets and local dependencies for a task. The token budget uses a local estimate.
 - `bykit impact PATH [SCOPE...]`: Trace reverse dependencies and related tests. Use `bykit impact --symbol NAME` for lexical declarations and references.
 - `bykit find PATTERN PATHS [--max N]`: Search with ignore rules, paging and context. Count distinct patterns in one pass with bykit find -c -e TODO -e FIXME -- src.
-- `bykit read FILE [--rev REV | --outline | --symbol NAME | --at LINE | --lines A:B | --changes]`: Read code by range, revision or declaration. Use --no-line-numbers for plain source. The first --changes read saves a baseline for later changed hunks.
+- `bykit read FILE [--rev REV | --outline | --symbol NAME | --at LINE | --lines A:B | --changes]`: Read code by range, revision or declaration. Ranges are plain source; --line-numbers numbers them. The first --changes read saves a baseline for later changed hunks.
 - `bykit symbol NAME PATH [--body]`: Find declarations by name, optionally including their bodies.
 - `bykit inspect NAME [PATH...] [--deps]`: Read the definition, imports, likely callers and impact together. Add --deps for one hop of local JS/TS context.
 - `bykit refs NAME [PATH]`: Group declarations and references by file.

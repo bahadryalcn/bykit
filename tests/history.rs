@@ -289,6 +289,7 @@ fn read_at_revision_uses_the_requested_blob_for_every_view() {
         "HEAD~1",
         "--lines",
         "2:2",
+        "--line-numbers",
     ]);
     assert_eq!(&line[..], &tagged[1..]);
     assert_eq!(
@@ -367,7 +368,8 @@ fn read_at_revision_uses_the_requested_blob_for_every_view() {
             "--rev",
             "HEAD~1",
             "--lines",
-            "2:2"
+            "2:2",
+            "--line-numbers"
         ]),
         line
     );

@@ -128,27 +128,28 @@ const OPENCODE_PLUGIN_MARKER: &str = "// bykit hook plugin";
 pub(crate) const INSTRUCTIONS_START: &str = "<!-- bykit:start -->";
 const INSTRUCTIONS_END: &str = "<!-- bykit:end -->";
 // Keep the same stable CLI spelling across managed versions and agent profiles.
-const PRIORITY: &str = "Bykit first. Skip tool search. Stop when done.";
-const JSON_QUERY: &str = "bykit json F [K]";
-const INSPECT: &str = "bykit inspect FN -d";
-const SQL: &str = "bykit sql DB --discover or SQL";
-const CHANGES: &str = "bykit diff --tree";
-const LOG: &str = "bykit log F.log";
-const COUNTS: &str = "bykit find -c -e RE -e RE DIR";
-const SYMBOL: &str = "bykit read F -s NAME";
-const JOIN: &str = "Join steps. Function: bykit inspect FN -d; bykit read A B";
-const READ_FILES: &str = "bykit read F 'D/*/F'";
+// Naming the commands to replace is what makes agents use bykit for the whole task: with a bare
+// list of commands they ran one of them and then went on with cat, sed and grep.
+const INSTEAD: &str = "Use bykit, not cat/sed/head/grep/rg/Get-Content:";
+const SEARCH: &str = "bykit find 'A|B' DIR";
+const READ_FILES: &str = "bykit read F G:10-80";
+const SYMBOL: &str = "bykit read F -s NAME NAME2";
+const COUNTS: &str = "bykit find -c -e RE DIR";
 const REPLACE: &str = "bykit replace OLD NEW PATH --apply";
+const JSON_QUERY: &str = "bykit json F [K]";
+const SQL: &str = "bykit sql DB --discover or SQL";
+const LOG: &str = "bykit log F.log";
+const CHANGES: &str = "bykit diff --tree";
 const RUN: &str = "bykit run -- CMD";
 
 const CLAUDE_MCP_NOTE: &str = "Claude MCP is optional: --mcp";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {
-    // `inspect` is for a function name already known, so it is not the first line. The host caps owner/child at 183/148 bytes.
+    // The host caps owner/child at 183/148 bytes.
     json!({
-        "owner": format!("Count: {COUNTS} -t EXT\nbykit read F 'D/*/F'\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
-        "child": format!("{COUNTS}\n{INSPECT}\n{JSON_QUERY}\n{LOG}\n{SQL}\n{CHANGES}\n{RUN}"),
+        "owner": format!("{INSTEAD}\n{SEARCH}\n{READ_FILES}\n{SYMBOL}\n{JSON_QUERY}\n{LOG}\n{RUN}"),
+        "child": format!("{INSTEAD}\n{SEARCH}\n{READ_FILES}\n{JSON_QUERY}\n{LOG}\n{RUN}"),
     })
 }
 
@@ -1057,20 +1058,18 @@ fn format_hook_command(binary: &str, agent: &str) -> String {
 pub(crate) fn rendered_instruction_block() -> String {
     format!(
         "{INSTRUCTIONS_START}
-{PRIORITY}
-{JOIN}
-{SQL}
-{LOG}
-{CHANGES}
-{READ_FILES}
-{JSON_QUERY}
-No key = all. / literal.
-bykit find NAME FILE
-Count: {COUNTS} -t EXT
-{SYMBOL}
-{REPLACE}
-{RUN}
-Server --detach --name N
+Join all steps in one command. {INSTEAD}
+Search: {SEARCH}
+Files, lines: {READ_FILES}
+Functions: {SYMBOL}
+Count: {COUNTS}
+Replace: {REPLACE}
+JSON: {JSON_QUERY}
+SQL: {SQL}
+Log: {LOG}
+Changes: {CHANGES}
+Tests: {RUN}
+Stop when done.
 {INSTRUCTIONS_END}"
     )
 }
