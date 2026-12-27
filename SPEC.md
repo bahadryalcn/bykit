@@ -1306,6 +1306,18 @@ local MCP handshake only when the configured executable resolves to the running
 Bykit binary. Other executables remain unverified. This does not test the host's
 own connection. `bykit mcp --batch-only` lists and accepts only `bykit_batch`.
 
+### `bykit update [--check | --auto on|off]`
+Replaces a standalone binary with the latest GitHub release, in its own folder, through the
+published install script and its checksum test. It then rewrites the marked blocks that already
+exist in global instruction files. MCP entries and hooks stay as they are. `--check` only
+compares versions. Copies owned by Bycoda, npm or Homebrew are refused with the command that
+updates them. `BYKIT_VERSION` picks a version. This and `--auto` are the only bykit commands
+that contact the internet on their own account, and nothing does so unless asked.
+
+`--auto on` updates now and then once a day: the first bykit call after 24 hours starts
+`bykit update` in the background and does not wait for it. Its output is in `update/auto.log`
+in the local state directory. `--auto off` stops it. `BYKIT_READ_ONLY` refuses updates.
+
 ### `bykit stats [--since 7d] [--json] [--savings | --ui [--port PORT] [--no-open] [--for SECONDS]]`
 `--savings` groups local calls by agent and command. Only calls with both raw and
 emitted byte counts contribute to net savings. Negative savings indicate output

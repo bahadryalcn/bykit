@@ -247,7 +247,7 @@ brew install bahadryalcn/bykit/bykit && bykit --version
 
 Homebrew runs setup on the first interactive CLI use, such as the version check above. Set `BYKIT_NO_SETUP=1` in your shell to skip it. MCP, hooks, CI and piped commands skip automatic setup.
 
-The scripts download the release archive for your system, check it against `SHA256SUMS`, replace any `bykit` already on your `PATH` (or install to `~/.local/bin` / `%LOCALAPPDATA%\Programs\bykit`), and run `bykit setup --global` for coding agents already detected on your machine. Set `BYKIT_NO_SETUP=1` to install the binary only, `BYKIT_VERSION` for another version, or `BYKIT_INSTALL_DIR` for another folder. Run the command again to update. Browser commands use installed Chrome, Edge, or Chromium.
+The scripts download the release archive for your system, check it against `SHA256SUMS`, replace any `bykit` already on your `PATH` (or install to `~/.local/bin` / `%LOCALAPPDATA%\Programs\bykit`), and run `bykit setup --global` for coding agents already detected on your machine. Set `BYKIT_NO_SETUP=1` to install the binary only, `BYKIT_VERSION` for another version, or `BYKIT_INSTALL_DIR` for another folder. Run `bykit update` to update later, or `bykit update --auto on` to have it checked once a day. Browser commands use installed Chrome, Edge, or Chromium.
 
 Both launcher archives are listed in the release checksums.
 

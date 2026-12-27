@@ -55,6 +55,7 @@ mod signals;
 mod sql;
 mod stats;
 mod steps;
+mod update;
 mod wait;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -360,6 +361,8 @@ enum Command {
     },
     /// Check the installation and active governance policy
     Doctor,
+    /// Update a standalone bykit to the latest release and refresh its global guides
+    Update(update::Args),
     /// Print the machine-readable capability manifest
     Capabilities,
     /// Summarize Git changes or show one unified diff
@@ -1274,6 +1277,7 @@ impl Command {
             Self::Shot(..) => "shot",
             Self::Mcp { .. } => "mcp",
             Self::Doctor => "doctor",
+            Self::Update(_) => "update",
             Self::Capabilities => "capabilities",
         }
     }
@@ -1987,6 +1991,7 @@ fn run(
         Command::Init { skill } => config::init(*skill, invocation).map(Body::text),
         Command::Hook { action } => hook::configure(action, invocation).map(Body::text),
         Command::Setup(args) => setup::run(args, invocation).map(Body::text),
+        Command::Update(args) => update::run(args).map(Body::text),
         Command::Sql {
             database,
             query,
@@ -2350,7 +2355,11 @@ fn main() -> std::process::ExitCode {
     let code = match parse_cli(start, &mut invocation) {
         Ok(cli) => {
             invocation.identify(cli.command.name(), governance::mutating(&cli.command));
-            execute(&cli, start, &mut invocation)
+            let code = execute(&cli, start, &mut invocation);
+            if !matches!(cli.command, Command::Update(_)) {
+                update::background();
+            }
+            code
         }
         Err(code) => code,
     };

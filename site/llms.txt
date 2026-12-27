@@ -73,6 +73,7 @@ Bykit sends no telemetry. Ordinary commands run on demand. Stdio workers, named 
 - `bykit init --skill`: Add starter configuration and the project skill.
 - `bykit hook install|uninstall|status`: Manage shell hooks for supported agents.
 - `bykit doctor`: Check the installation and active policy.
+- `bykit update [--check | --auto on|off]`: Update a standalone binary and its global guides.
 - `bykit capabilities --json`: Print the machine-readable capability manifest.
 - `bykit stats [--ui | --savings] [--since 7d]`: Review local usage. The savings report compares measured output bytes and estimates tokens at four bytes each. It cannot measure the model bill.
 

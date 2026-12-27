@@ -509,6 +509,22 @@ fn has_gemini_dir(home: &Path) -> bool {
         })
 }
 
+/// Agents whose global instruction file already holds the marked block.
+pub(crate) fn guided_agents() -> Result<Vec<Agent>> {
+    let home = user_home_dir()?;
+    let mut files = BTreeSet::new();
+    Ok(CONCRETE_AGENTS
+        .into_iter()
+        .filter(|agent| {
+            agent.instruction_target(true).is_some_and(|file| {
+                files.insert(file)
+                    && fs::read_to_string(home.join(file))
+                        .is_ok_and(|text| text.contains(INSTRUCTIONS_START))
+            })
+        })
+        .collect())
+}
+
 fn detect_global_agents(home: &Path) -> Vec<Agent> {
     let mut found = Vec::new();
     if home.join(".claude").is_dir() || home.join(".claude.json").is_file() {

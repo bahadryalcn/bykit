@@ -86,14 +86,19 @@
         # Windows does not let a running program be overwritten, but it can be renamed. The old
         # file is moved aside first and removed if nothing uses it.
         $old = Join-Path $dir ("bykit.old-" + [Guid]::NewGuid().ToString('N') + ".exe")
-        if (Test-Path $destination) { Move-Item -Path $destination -Destination $old }
+        # Copied beside it first, so bykit.exe is missing only between two renames.
+        $ready = "$old.new"
+        Copy-Item -Path $new -Destination $ready
         try {
-            Copy-Item -Path $new -Destination $destination
+            if (Test-Path $destination) { Move-Item -Path $destination -Destination $old }
+            Move-Item -Path $ready -Destination $destination
         } catch {
+            Remove-Item -Path $ready -Force -ErrorAction SilentlyContinue
             if (Test-Path $old) { Move-Item -Path $old -Destination $destination -Force }
             throw
         }
-        if (Test-Path $old) { Remove-Item -Path $old -Force -ErrorAction SilentlyContinue }
+        # Also removes the copy that was still running during an earlier update.
+        Remove-Item -Path (Join-Path $dir 'bykit.old-*.exe') -Force -ErrorAction SilentlyContinue
 
         $installed = & $destination --version
         if ($LASTEXITCODE -ne 0) { throw "bykit install: $destination does not run" }

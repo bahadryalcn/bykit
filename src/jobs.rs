@@ -320,7 +320,7 @@ fn kill_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn spawn_command(args: &[String], log: &fs::File) -> Result<Child> {
+pub(crate) fn spawn_command(args: &[String], log: &fs::File) -> Result<Child> {
     let program = &args[0];
     let mut command = Command::new(formatter_program(program));
     command
