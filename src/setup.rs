@@ -134,7 +134,8 @@ const INSTEAD: &str = "Use bykit, not cat/sed/head/grep/rg/Get-Content:";
 const SEARCH: &str = "bykit find 'A|B' DIR";
 const READ_FILES: &str = "bykit read F G:10-80";
 const SYMBOL: &str = "bykit read F -s NAME NAME2";
-const COUNTS: &str = "bykit find -c -e RE DIR";
+// `-t` must be named: without it models look up how to count in one file type only.
+const COUNTS: &str = "bykit find -c -e RE -e RE DIR -t EXT";
 const REPLACE: &str = "bykit replace OLD NEW PATH --apply";
 const JSON_QUERY: &str = "bykit json F [K]";
 const SQL: &str = "bykit sql DB --discover or SQL";
@@ -146,10 +147,16 @@ const CLAUDE_MCP_NOTE: &str = "Claude MCP is optional: --mcp";
 
 // A host with no native instruction file can reuse the same commands in a smaller prompt.
 fn host_instructions() -> Value {
-    // The host caps owner/child at 183/148 bytes.
+    // The host caps owner/child at 183/148 bytes. Counting and SQL must stay in: without their
+    // lines models counted in two steps and queried through `python -c`, one reply more each.
+    const INSTEAD: &str = "Join steps. For cat/grep/Get-Content:";
     json!({
-        "owner": format!("{INSTEAD}\n{SEARCH}\n{READ_FILES}\n{SYMBOL}\n{JSON_QUERY}\n{LOG}\n{RUN}"),
-        "child": format!("{INSTEAD}\n{SEARCH}\n{READ_FILES}\n{JSON_QUERY}\n{LOG}\n{RUN}"),
+        "owner": format!(
+            "{INSTEAD}\nCount: bykit find -c -e RE D -t js\nbykit find 'A|B' D\nbykit read F:1-80\nbykit json F\n{SQL}\nbykit log F\n{RUN}"
+        ),
+        "child": format!(
+            "{INSTEAD}\nbykit find -c -e RE D -t js\nbykit find 'A|B' D\nbykit read F:1-80\nbykit json F\nbykit sql DB SQL\nbykit log F"
+        ),
     })
 }
 
@@ -1076,7 +1083,7 @@ pub(crate) fn rendered_instruction_block() -> String {
         "{INSTRUCTIONS_START}
 Join all steps in one command. {INSTEAD}
 Search: {SEARCH}
-Files, lines: {READ_FILES}
+Lines: {READ_FILES}
 Functions: {SYMBOL}
 Count: {COUNTS}
 Replace: {REPLACE}

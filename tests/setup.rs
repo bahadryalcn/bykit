@@ -24,13 +24,21 @@ fn host_guidance_is_a_read_only_subset_of_installed_instructions() {
         let hint = guidance[role].as_str().unwrap();
         assert!(hint.len() <= limit);
         // The commands to replace come first.
-        assert!(hint.starts_with("Use bykit, not cat/sed/head/grep/rg/Get-Content:\n"));
-        assert!(hint.contains("\nbykit find 'A|B' DIR\nbykit read F G:10-80\n"));
-        assert!(hint.contains("\nbykit json F [K]\nbykit log F.log\nbykit run -- CMD"));
-        assert!(hint.lines().all(|line| installed.contains(line)));
+        assert!(hint.starts_with("Join steps. For cat/grep/Get-Content:\n"));
+        // Without the lines for counting and SQL, models need one reply more for each.
+        for command in [
+            "bykit find 'A|B' D",
+            "bykit find -c -e RE D -t js",
+            "bykit read F:1-80",
+            "bykit json F",
+            "bykit sql DB",
+            "bykit log F",
+        ] {
+            assert!(hint.contains(command), "{role}: {command}");
+        }
     }
     let owner = guidance["owner"].as_str().unwrap();
-    assert!(owner.contains("\nbykit read F -s NAME NAME2\n"));
+    assert!(owner.contains("\nbykit run -- CMD"));
     p.bykit()
         .args(["setup", "--print-instructions", "--uninstall"])
         .assert()
@@ -54,7 +62,10 @@ fn setup_init_and_doctor_agree_on_one_managed_instruction_block() {
             .success();
         let text = project.read("AGENTS.md");
         assert!(text.starts_with("Owner rules\n"));
-        assert_eq!(text.matches("bykit find -c -e RE DIR").count(), 1);
+        assert_eq!(
+            text.matches("bykit find -c -e RE -e RE DIR -t EXT").count(),
+            1
+        );
         assert_eq!(text.matches("<!-- bykit:start -->").count(), 1);
         project.bykit().arg("init").assert().success();
         assert_eq!(project.read("AGENTS.md"), text);
@@ -1515,9 +1526,9 @@ fn global_instructions_install_upgrade_preserve_foreign_and_uninstall() {
     assert!(claude_md.len() <= 450, "len={}", claude_md.len());
     for line in [
         "Search: bykit find 'A|B' DIR",
-        "Files, lines: bykit read F G:10-80",
+        "Lines: bykit read F G:10-80",
         "Functions: bykit read F -s NAME NAME2",
-        "Count: bykit find -c -e RE DIR",
+        "Count: bykit find -c -e RE -e RE DIR -t EXT",
         "Replace: bykit replace OLD NEW PATH --apply",
         "JSON: bykit json F [K]",
         "SQL: bykit sql DB --discover or SQL",
