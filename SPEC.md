@@ -1317,6 +1317,8 @@ that contact the internet on their own account, and nothing does so unless asked
 `--auto on` updates now and then once a day: the first bykit call after 24 hours starts
 `bykit update` in the background and does not wait for it. Its output is in `update/auto.log`
 in the local state directory. `--auto off` stops it. `BYKIT_READ_ONLY` refuses updates.
+The install scripts ask once in a terminal whether to turn it on, with no as the default;
+`BYKIT_AUTO_UPDATE=1|0` answers in advance. Without a terminal it stays off.
 
 ### `bykit stats [--since 7d] [--json] [--savings | --ui [--port PORT] [--no-open] [--for SECONDS]]`
 `--savings` groups local calls by agent and command. Only calls with both raw and

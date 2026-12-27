@@ -6,6 +6,8 @@
 # $env:BYKIT_INSTALL_DIR  where to put bykit.exe (default: the folder of the bykit already on
 #                         PATH, otherwise %LOCALAPPDATA%\Programs\bykit)
 # $env:BYKIT_NO_SETUP     set to 1 to skip automatic global agent setup (`bykit setup --global`)
+# $env:BYKIT_AUTO_UPDATE  1 turns the daily update check on, 0 leaves it off; without it a
+#                         terminal is asked once
 #
 # The archive is checked against the SHA256SUMS file of the same release before anything is
 # installed. The install folder is added to the user PATH only when it was chosen by default
@@ -83,6 +85,11 @@
         }
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $destination = Join-Path $dir 'bykit.exe'
+        # A copy that knows `update` was installed after the question about automatic updates.
+        $asked = $false
+        if (Test-Path $destination) {
+            try { $null = & $destination update --help 2>&1; $asked = $LASTEXITCODE -eq 0 } catch { $asked = $false }
+        }
         # Windows does not let a running program be overwritten, but it can be renamed. The old
         # file is moved aside first and removed if nothing uses it.
         $old = Join-Path $dir ("bykit.old-" + [Guid]::NewGuid().ToString('N') + ".exe")
@@ -168,6 +175,23 @@
                 } else {
                     Write-Host "Skipped global agent setup. Run 'bykit setup --global --all' to configure all agents."
                 }
+            }
+
+            $answer = $env:BYKIT_AUTO_UPDATE
+            if (-not $answer -and -not $asked -and -not $env:CI -and [Environment]::UserInteractive -and
+                -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+                try {
+                    $answer = Read-Host 'Check for a new bykit once a day and install it? This contacts github.com. [y/N]'
+                } catch { $answer = '' }
+            }
+            if ($answer -match '^(1|y|yes)$') {
+                & $destination update --auto on
+                if ($LASTEXITCODE -ne 0) {
+                    $global:LASTEXITCODE = 0
+                    Write-Host 'Automatic updates stay off. Turn them on with: bykit update --auto on'
+                }
+            } elseif (-not $asked) {
+                Write-Host 'Update later with: bykit update'
             }
         }
     } finally {

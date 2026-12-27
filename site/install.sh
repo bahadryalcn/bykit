@@ -7,6 +7,8 @@
 # BYKIT_INSTALL_DIR  where to put the binary (default: the folder of the bykit already on PATH,
 #                    otherwise ~/.local/bin)
 # BYKIT_NO_SETUP     set to 1 to skip automatic global agent setup (`bykit setup --global`)
+# BYKIT_AUTO_UPDATE  1 turns the daily update check on, 0 leaves it off; without it a terminal is
+#                    asked once
 #
 # The archive is checked against the SHA256SUMS file of the same release before anything is
 # installed. No shell profile or PATH is changed.
@@ -93,6 +95,21 @@ install_dir() {
     echo "$HOME/.local/bin"
 }
 
+auto_update() {
+    answer=${BYKIT_AUTO_UPDATE:-}
+    # The script itself may be on stdin, so the question goes to the terminal.
+    if [ -z "$answer" ] && [ "$asked" -eq 0 ] && [ -z "${CI:-}" ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+        printf 'Check for a new bykit once a day and install it? This contacts github.com. [y/N] '
+        read -r answer </dev/tty || answer=
+    fi
+    case "$answer" in
+        1 | y | Y | yes | YES | Yes)
+            "$dir/bykit" update --auto on || echo "Automatic updates stay off. Turn them on with: bykit update --auto on"
+            ;;
+        *) [ "$asked" -eq 1 ] || echo "Update later with: bykit update" ;;
+    esac
+}
+
 main() {
     need curl
     need tar
@@ -124,6 +141,9 @@ main() {
 
     dir=$(install_dir)
     mkdir -p "$dir" || fail "could not create $dir"
+    # A copy that knows `update` was installed after the question about automatic updates.
+    asked=0
+    if "$dir/bykit" update --help >/dev/null 2>&1; then asked=1; fi
     # Written beside the old binary and renamed over it, so a running bykit is never half
     # replaced.
     cp "$work/bykit" "$dir/.bykit.new.$$" || fail "could not write to $dir (set BYKIT_INSTALL_DIR)"
@@ -171,6 +191,7 @@ main() {
                     ;;
             esac
         fi
+        auto_update
     fi
 }
 
