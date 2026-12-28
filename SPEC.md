@@ -1184,7 +1184,10 @@ calls apart. Calls less than 1.5 seconds apart count as one reply, and joined st
 that is not rewritten. The other hosts have no field for the model in that event. For
 Antigravity the `SessionStart` reminder says the same.
 `steps.json` in the state directory holds a hash of up to 16 session ids with counters.
-`BYKIT_STATS=off` or `BYKIT_HOOK_STRICT=0` turns the note off, and nothing is written.
+Claude Code starts its `Explore` and `Plan` subagents without the user's `CLAUDE.md`, so they
+never see the guide of `bykit setup`. Their first call (`agent_type` in the event) gets a short
+form of it in the same field, unless it already runs bykit.
+`BYKIT_STATS=off` or `BYKIT_HOOK_STRICT=0` turns both notes off, and nothing is written.
 
 #### Output compaction after a call (`PostToolUse`)
 

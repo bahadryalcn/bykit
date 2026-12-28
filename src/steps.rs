@@ -9,6 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const NOTE: &str = "note: every reply rereads the whole conversation. Ask for steps that do not need each other's result in one call: bykit read A B; bykit find X DIR; bykit run -- TEST";
 
+/// For a subagent that starts without the guide of `bykit setup`.
+pub const GUIDE: &str = "note: read and search files with bykit, not cat/sed/head/grep/rg/Get-Content. Search: bykit find 'A|B' DIR -t EXT; lines: bykit read F G:10-80; functions: bykit read F -s NAME. Join steps in one call.";
+
 /// Calls that start closer together come from one reply: a model needs longer to answer.
 const SAME_REPLY_MS: u64 = 1500;
 /// How many calls the note rests, and how often a session sees it.
@@ -49,14 +52,23 @@ impl Session {
     }
 }
 
-/// Whether the session is due the note. Any trouble with the file means no.
-pub fn due(session: &str, single: bool, steps: u32) -> bool {
+/// What one call means for its session.
+#[derive(Debug, Default, PartialEq)]
+pub struct Call {
+    /// The first call of a session that is not remembered.
+    pub first: bool,
+    /// The note is due.
+    pub due: bool,
+}
+
+/// Counts one call of the session. Any trouble with the file means neither.
+pub fn call(session: &str, single: bool, steps: u32) -> Call {
     let Some(file) = crate::stats::state_dir().map(|dir| dir.join("steps.json")) else {
-        return false;
+        return Call::default();
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.unwrap_or_default().as_millis() as u64;
-    count(&file, hash(session), single, steps, now).unwrap_or(false)
+    count(&file, hash(session), single, steps, now).unwrap_or_default()
 }
 
 fn hash(text: &str) -> u64 {
@@ -66,13 +78,14 @@ fn hash(text: &str) -> u64 {
     })
 }
 
-fn count(file: &Path, id: u64, single: bool, steps: u32, now: u64) -> Option<bool> {
+fn count(file: &Path, id: u64, single: bool, steps: u32, now: u64) -> Option<Call> {
     std::fs::create_dir_all(file.parent()?).ok()?;
     let mut sessions: Vec<Session> = std::fs::read(file)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let mut session = match sessions.iter().position(|session| session.id == id) {
+    let known = sessions.iter().position(|session| session.id == id);
+    let mut session = match known {
         Some(at) => sessions.remove(at),
         None => Session {
             id,
@@ -90,7 +103,10 @@ fn count(file: &Path, id: u64, single: bool, steps: u32, now: u64) -> Option<boo
         let _ = std::fs::remove_file(&part);
         return None;
     }
-    Some(due)
+    Some(Call {
+        first: known.is_none(),
+        due,
+    })
 }
 
 #[cfg(test)]
@@ -123,21 +139,25 @@ mod tests {
         assert!(session.call(true, 2, 50_000));
     }
 
+    fn called(first: bool, due: bool) -> Option<Call> {
+        Some(Call { first, due })
+    }
+
     #[test]
     fn the_file_keeps_the_newest_sessions_and_survives_nonsense() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("steps.json");
         std::fs::write(&file, "nonsense").unwrap();
         for id in 0..40 {
-            assert_eq!(count(&file, id, true, 2, 1_000_000), Some(false));
+            assert_eq!(count(&file, id, true, 2, 1_000_000), called(true, false));
         }
         let kept: Vec<Session> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(kept.len(), SESSIONS);
         assert_eq!(kept.last().unwrap().id, 39);
-        assert_eq!(count(&file, 39, true, 2, 1_005_000), Some(true));
+        assert_eq!(count(&file, 39, true, 2, 1_005_000), called(false, true));
         assert_eq!(
             count(&dir.path().join("new/dir.json"), 1, true, 2, 1),
-            Some(false)
+            called(true, false)
         );
         assert_eq!(count(&file.join("under/a/file.json"), 1, true, 2, 1), None);
     }

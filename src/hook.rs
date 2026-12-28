@@ -994,7 +994,8 @@ pub fn handle(agent: Agent, self_exe: bool) -> Result<()> {
     Ok(())
 }
 
-/// The reply with a note for a model that asks for one step per reply (see `steps`).
+/// The reply with a note for a model that asks for one step per reply, or that has not read the
+/// guide (see `steps`).
 fn noted(
     agent: Agent,
     event: &Value,
@@ -1028,13 +1029,22 @@ fn noted(
     }
     // Codex models rarely join steps on their own, so they read it with the first single one.
     let steps = if agent == Agent::Codex { 1 } else { 2 };
-    if !crate::steps::due(&session, single, steps) {
-        return (reply, outcome);
-    }
+    let call = crate::steps::call(&session, single, steps);
+    // Claude Code starts these two without the user's `CLAUDE.md`, which holds the guide.
+    let unguided = agent == Agent::Claude
+        && matches!(event["agent_type"].as_str(), Some("Explore" | "Plan"))
+        && !event["tool_input"]["command"]
+            .as_str()
+            .is_some_and(|command| command.contains("bykit"));
+    let (note, outcome) = match call {
+        crate::steps::Call { first: true, .. } if unguided => (crate::steps::GUIDE, "guide_note"),
+        crate::steps::Call { due: true, .. } => (crate::steps::NOTE, "join_note"),
+        _ => return (reply, outcome),
+    };
     let mut reply =
         reply.unwrap_or_else(|| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse"}}));
-    reply["hookSpecificOutput"]["additionalContext"] = crate::steps::NOTE.into();
-    (Some(reply), "join_note")
+    reply["hookSpecificOutput"]["additionalContext"] = note.into();
+    (Some(reply), outcome)
 }
 
 /// One read, search, edit or test, with nothing joined to it. A pipe is still one step.

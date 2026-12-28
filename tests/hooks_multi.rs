@@ -1228,6 +1228,70 @@ fn a_model_that_asks_for_one_step_per_reply_gets_a_note() {
     }
 }
 
+/// Claude Code starts `Explore` and `Plan` without the user's `CLAUDE.md`, so without the guide.
+#[test]
+fn a_subagent_without_the_guide_reads_it_once_with_its_first_command() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let state = tempdir().unwrap();
+    let state = state.path().to_str().unwrap();
+    let ask = |agent: &str, kind: Value, id: &str, command: &str, env: &[(&str, &str)]| {
+        let on = [
+            ("BYKIT_STATS", "on"),
+            ("LOCALAPPDATA", state),
+            ("XDG_STATE_HOME", state),
+        ];
+        let event = json!({"hook_event_name":"PreToolUse","cwd":project.path(),"session_id":"s",
+            "agent_id":id,"agent_type":kind,"tool_name":"Bash","tool_input":{"command":command}});
+        let out = handle_env(&project, agent, &event, &[&on[..], env].concat());
+        serde_json::from_str::<Value>(&out).unwrap_or_default()["hookSpecificOutput"].take()
+    };
+    let script = "cd src && sed -n 1,20p a.rs; grep -rn hello .";
+    for kind in ["Explore", "Plan"] {
+        let first = ask("claude", kind.into(), kind, script, &[]);
+        let guide = first["additionalContext"].as_str().unwrap();
+        assert!(guide.contains("bykit find 'A|B' DIR"), "{guide}");
+        assert!(guide.len() <= 260, "{}", guide.len());
+        // The guide alone: the script runs as written.
+        assert_eq!(first.as_object().unwrap().len(), 2, "{first}");
+        assert!(ask("claude", kind.into(), kind, script, &[]).is_null());
+    }
+    // A rewritten call carries it too.
+    let reply = ask("claude", "Explore".into(), "b", "cat sample.txt", &[]);
+    assert_eq!(reply["updatedInput"]["command"], "bykit read -- sample.txt");
+    assert!(reply["additionalContext"].is_string(), "{reply}");
+    // Who has the guide, uses bykit already or turned notes off gets nothing.
+    for (agent, kind, id, command, env) in [
+        ("claude", json!("general-purpose"), "c", script, &[][..]),
+        ("claude", Value::Null, "d", script, &[]),
+        ("codex", json!("Explore"), "e", script, &[]),
+        (
+            "claude",
+            json!("Explore"),
+            "f",
+            "bykit map; bykit read a",
+            &[],
+        ),
+        (
+            "claude",
+            json!("Explore"),
+            "g",
+            script,
+            &[("BYKIT_HOOK_STRICT", "0")],
+        ),
+        (
+            "claude",
+            json!("Explore"),
+            "h",
+            script,
+            &[("BYKIT_STATS", "off")],
+        ),
+    ] {
+        let reply = ask(agent, kind, id, command, env);
+        assert!(reply.is_null(), "{id}: {reply}");
+    }
+}
+
 #[test]
 fn handlers_stay_silent_without_an_event() {
     let project = Project::new();
