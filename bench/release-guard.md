@@ -7,6 +7,59 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.38
+
+This release changes one thing: Claude Code's `Explore` and `Plan` subagents,
+which start without the user's `CLAUDE.md`, get a short form of the guide with
+their first command. The code of every measured command is the same as in 0.4.37.
+
+It uses the **16-prompt check** again. Terra 6.1 at low effort ran eight tasks
+once with Bykit and once without, alternating which arm ran first. All 16
+answers were correct and no command failed. The control had no Bykit calls. The
+enabled arm made 14, at least one per task.
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 327,005 | 297,922 |
+| Uncached input plus output | 52,022 | 38,538 |
+| Wall time | 99.141 s | 95.218 s |
+| Tool calls | 13 | 12 |
+
+Total tokens came out 8.89% fewer, against 9.35% in the second round on 0.4.37.
+The trace and repair tasks used 16,365 and 14,942 fewer with one call less each,
+and the log task 13,954 fewer because of a shorter result. The count task used
+**16,092 more**, because the model made a second call. The other four stayed
+within 303 tokens of the control. This is a single round with one model, so it
+measures neither billing nor typical savings. It does not show an effect of the
+change either: Terra runs in Codex, and the change is for Claude Code. One live
+`Explore` run received the guide. Its effect on tokens was not measured. The
+[numeric record](results/ai/0.4.38.quick.json) has every task.
+
+**The machine preflight found no slowdown from this release.** It ran side by
+side with 0.4.32 to 0.4.37, call by call, at least twice for each case. 460
+measurements over a limit between the reports did not come back there. Seven did.
+Of the six targets due from 0.4.37, five are met or did not come back. The
+[eight exceptions](exceptions/v0.4.38.json) keep their original targets due at
+the next stable release:
+
+- Peak memory of `run --` on Linux, 9.8 MB against 9.2 and 9.3 MB for 0.4.32, in
+  two cases, and of `find --files` on macOS, 5.9 MB against 5.6 MB for 0.4.33.
+  Against 0.4.37 the differences were at most 0.3 MB.
+- CPU time on Windows of the first page of `find`, 2.8 ms more than 0.4.32, and
+  of `read --symbol`, 1.4 to 1.7 ms more than 0.4.33. Windows counts CPU time in
+  ticks of 15.6 ms. Against 0.4.37 one run was higher and one lower for both.
+- Wall time of four screenshots on Linux: on average 3% more than 0.4.37 over
+  four runs of 100 calls, higher in three and lower in one.
+- Wall time of a page probe on macOS: 12 to 14% more than 0.4.35 in two short
+  runs, and 2% less and equal in two runs of 100 calls.
+- The digest of a noisy test run: 175 tokens against 173. It ends with the path of
+  its log, which is longer on the runner. This target was inherited. The guard
+  lets this release defer it, and no other inherited one.
+
+The large `replace` ran on the reference PC again, in two runs of 100 calls. Its
+medians were between 2% lower and 3% higher than those of 0.4.37. The Windows
+report was made on a GitHub-hosted runner with Windows Server 2025, as for 0.4.37.
+
 ## v0.4.37
 
 This release uses the **16-prompt check** again. Terra 6.1 at low effort ran

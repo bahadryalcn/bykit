@@ -92,18 +92,18 @@ class HeadlineTests(unittest.TestCase):
         record, previous, first = (json.loads((ROOT / path).read_bytes())
                                    for path in (H.SESSION, H.PREVIOUS_SESSION, H.FIRST_SESSION))
         values = H.session_figures(record, previous, first)
-        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["310,409", "281,373"])
-        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["52,417", "37,366"])
-        self.assertEqual(values["session.total-change"], "9.35% fewer")
-        self.assertEqual(values["session.log-share"], "92%")
-        self.assertEqual(values["session.count.saved"], "14,662")
-        # The loss in the first round and the result of the release before stay next to it.
+        self.assertEqual([values[f"session.{arm}.total"] for arm in ("raw", "new")], ["327,005", "297,922"])
+        self.assertEqual([values[f"session.{arm}.fresh"] for arm in ("raw", "new")], ["52,022", "38,538"])
+        self.assertEqual(values["session.total-change"], "8.89% fewer")
+        self.assertEqual(values["session.log-share"], "all")
+        self.assertEqual(values["session.count.added"], "16,092")
+        # Both rounds of the release before stay next to it.
         self.assertEqual(values["session.first.total-change"], "12.34% more")
-        self.assertEqual(values["session.previous.total-change"], "4.67% fewer")
-        for figure in ("12.34% more", "4.67% fewer"):
+        self.assertEqual(values["session.previous.total-change"], "9.35% fewer")
+        for figure in ("12.34% more", "9.35% fewer"):
             self.assertIn(figure, "\n".join(values["readme-session"]))
         self.assertEqual(len(values["session-rows"]), 9)
-        self.assertIn("449 more", values["session-rows"][2])
+        self.assertIn("14,942 fewer", values["session-rows"][2])
         record["cases"]["gpt-6.1-terra"]["lookup"]["new"][0][1] = 90_000
         with self.assertRaisesRegex(H.HeadlineError, "no longer matches"):
             H.session_figures(record, previous, first)

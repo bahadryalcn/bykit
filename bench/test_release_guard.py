@@ -271,6 +271,7 @@ class ReleaseChecks(unittest.TestCase):
                          [("bykit find --all", "cpuMs")])
         self.assertEqual([(case.split(" (")[0], metric) for case, metric in guard.DEFER_AGAIN["v0.4.37"]],
                          [("perf | run noisy test output digest", "tokens")])
+        self.assertEqual(guard.DEFER_AGAIN["v0.4.38"], guard.DEFER_AGAIN["v0.4.37"])
         # Over its limit, or a lost check: no exception.
         with self.assertRaises(ValueError):
             guard.compare(passed, release("v0.4.34", 111), policy)
