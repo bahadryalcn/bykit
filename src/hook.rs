@@ -1029,7 +1029,12 @@ fn noted(
     }
     // Codex models rarely join steps on their own, so they read it with the first single one.
     let steps = if agent == Agent::Codex { 1 } else { 2 };
-    let call = crate::steps::call(&session, single, steps);
+    let plain = agent == Agent::Claude
+        && reply.is_none()
+        && event["tool_input"]["command"]
+            .as_str()
+            .is_some_and(reads_with_shell_tools);
+    let call = crate::steps::call(&session, single, plain, steps);
     // Claude Code starts these two without the user's `CLAUDE.md`, which holds the guide.
     let unguided = agent == Agent::Claude
         && matches!(event["agent_type"].as_str(), Some("Explore" | "Plan"))
@@ -1038,6 +1043,7 @@ fn noted(
             .is_some_and(|command| command.contains("bykit"));
     let (note, outcome) = match call {
         crate::steps::Call { first: true, .. } if unguided => (crate::steps::GUIDE, "guide_note"),
+        crate::steps::Call { reads: true, .. } => (crate::steps::READS, "reads_note"),
         crate::steps::Call { due: true, .. } => (crate::steps::NOTE, "join_note"),
         _ => return (reply, outcome),
     };
@@ -1045,6 +1051,85 @@ fn noted(
         reply.unwrap_or_else(|| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse"}}));
     reply["hookSpecificOutput"]["additionalContext"] = note.into();
     (Some(reply), outcome)
+}
+
+/// Whether a step of the command only shows files to the model in a way `bykit read` and
+/// `bykit find` cover. It decides about a note, never about running or changing the command.
+fn reads_with_shell_tools(command: &str) -> bool {
+    // A here-document is work, and its body is not shell. Who uses bykit needs no note.
+    if command.len() > 16 * 1024 || command.contains("<<") || command.contains("bykit") {
+        return false;
+    }
+    shell_steps(command).iter().any(|step| {
+        // Text after a pipe comes from a program, not from a file.
+        let first = step.split('|').next().unwrap_or(step);
+        let mut words = first
+            .split_whitespace()
+            .skip_while(|word| matches!(*word, "do" | "then" | "else" | "{" | "(" | "!"));
+        let tool = words.next().unwrap_or_default();
+        let (flags, files): (Vec<&str>, Vec<&str>) = words
+            .filter(|word| !word.starts_with("2>"))
+            .partition(|word| word.starts_with('-'));
+        // `head -n 5` names no file.
+        let files = files
+            .iter()
+            .filter(|word| !word.bytes().all(|byte| byte.is_ascii_digit()))
+            .count();
+        let short = |letters: &[char]| {
+            flags
+                .iter()
+                .any(|flag| !flag.starts_with("--") && flag.contains(letters))
+        };
+        let writes = step.replace("2>&1", "").replace("2>/dev/null", "");
+        !writes.contains('>')
+            && match head_word(tool) {
+                "cat" | "nl" | "Get-Content" => files > 0,
+                "head" | "tail" => files > 0 && !short(&['f', 'F']),
+                "sed" => files > 1 && short(&['n']) && !short(&['i']),
+                "rg" => files > 0 && !short(&['q']),
+                "grep" => (files > 1 || short(&['r', 'R'])) && !short(&['q']),
+                _ => false,
+            }
+    })
+}
+
+/// The steps of a script with every quoted text shortened to `''`, so that its spaces, pipes and
+/// `>` do not count. Pipes stay inside their step.
+fn shell_steps(command: &str) -> Vec<String> {
+    let mut steps = vec![String::new()];
+    let mut quote = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        let step = steps.last_mut().expect("starts with one step");
+        match (quote, c) {
+            (Some('"') | None, '\\') => {
+                // A Windows path or an escaped character: neither ends anything.
+                chars.next();
+                if quote.is_none() {
+                    step.push('_');
+                }
+            }
+            (Some(open), _) => {
+                if c == open {
+                    quote = None;
+                }
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                step.push_str("''");
+            }
+            (None, ';' | '\n' | '\r') => steps.push(String::new()),
+            // `2>&1` holds an `&` that ends nothing.
+            (None, '&') if step.ends_with('>') => step.push(c),
+            (None, '&') => steps.push(String::new()),
+            (None, '|') if chars.peek() == Some(&'|') => {
+                chars.next();
+                steps.push(String::new());
+            }
+            (None, _) => step.push(c),
+        }
+    }
+    steps
 }
 
 /// One read, search, edit or test, with nothing joined to it. A pipe is still one step.
@@ -3888,6 +3973,38 @@ fn rewrite_single(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_reads_are_told_from_work() {
+        for command in [
+            "cd src && sed -n 1,20p a.rs; grep -rn hello .",
+            "cat a.ts b.ts | head -50",
+            "npm test; tail -40 out.log 2>&1",
+            "for f in a b; do cat $f; done",
+            "grep -n 'a > b; c' x.ts",
+            "echo hi & head -n 5 a.txt",
+            "false || rg -n hello src",
+            r"cat C:\src\a.rs; ls",
+        ] {
+            assert!(reads_with_shell_tools(command), "{command}");
+        }
+        for command in [
+            "git status && cargo test 2>&1 | tail -20",
+            "cat a b > c",
+            "cat > a.txt <<'EOF'\ncat b\nEOF",
+            "sed -i 's/a/b/' a.txt",
+            "tail -f out.log",
+            "ps aux | grep node",
+            "grep -q hello a.txt && make",
+            "ssh host 'cat a; grep -rn b .'",
+            "bykit read a; cat b",
+            "node -e \"cat a.txt; tail b\"",
+            "head -n 5",
+            "",
+        ] {
+            assert!(!reads_with_shell_tools(command), "{command}");
+        }
+    }
 
     #[test]
     fn a_typed_handler_names_the_install_command() {

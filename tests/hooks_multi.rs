@@ -1262,8 +1262,14 @@ fn a_subagent_without_the_guide_reads_it_once_with_its_first_command() {
     assert!(reply["additionalContext"].is_string(), "{reply}");
     // Who has the guide, uses bykit already or turned notes off gets nothing.
     for (agent, kind, id, command, env) in [
-        ("claude", json!("general-purpose"), "c", script, &[][..]),
-        ("claude", Value::Null, "d", script, &[]),
+        (
+            "claude",
+            json!("general-purpose"),
+            "c",
+            "bykit map",
+            &[][..],
+        ),
+        ("claude", Value::Null, "d", "make all", &[]),
         ("codex", json!("Explore"), "e", script, &[]),
         (
             "claude",
@@ -1289,6 +1295,50 @@ fn a_subagent_without_the_guide_reads_it_once_with_its_first_command() {
     ] {
         let reply = ask(agent, kind, id, command, env);
         assert!(reply.is_null(), "{id}: {reply}");
+    }
+}
+
+/// A stopped command costs one more reply. A note costs none.
+#[test]
+fn a_script_that_reads_with_shell_tools_runs_and_claude_gets_a_note() {
+    let project = Project::new();
+    project.write("sample.txt", "hello\n");
+    let state = tempdir().unwrap();
+    let state = state.path().to_str().unwrap();
+    let ask = |agent: &str, session: &str, command: &str, env: &[(&str, &str)]| {
+        let on = [
+            ("BYKIT_STATS", "on"),
+            ("LOCALAPPDATA", state),
+            ("XDG_STATE_HOME", state),
+        ];
+        let event = json!({"hook_event_name":"PreToolUse","cwd":project.path(),"session_id":session,
+            "tool_name":"Bash","tool_input":{"command":command}});
+        let out = handle_env(&project, agent, &event, &[&on[..], env].concat());
+        serde_json::from_str::<Value>(&out).unwrap_or_default()["hookSpecificOutput"].take()
+    };
+    let script = "cd src && sed -n 1,20p a.rs; grep -rn hello .";
+    let first = ask("claude", "a", script, &[]);
+    let note = first["additionalContext"].as_str().unwrap();
+    assert!(note.contains("bykit read A B:10-80"), "{note}");
+    assert!(note.len() <= 300, "{}", note.len());
+    // The note alone: the script is neither stopped nor changed.
+    assert_eq!(first.as_object().unwrap().len(), 2, "{first}");
+    // It rests for the next 19 calls.
+    for _ in 0..19 {
+        assert!(ask("claude", "a", script, &[]).is_null());
+    }
+    assert!(ask("claude", "a", script, &[])["additionalContext"].is_string());
+    // A rewritten read needs none, and neither does work or somebody who turned notes off.
+    let reply = ask("claude", "b", "cat sample.txt", &[]);
+    assert!(reply["additionalContext"].is_null(), "{reply}");
+    for (agent, session, command, env) in [
+        ("claude", "c", "cargo build && make 2>&1 | tail -5", &[][..]),
+        ("codex", "d", script, &[]),
+        ("claude", "e", script, &[("BYKIT_HOOK_STRICT", "0")]),
+        ("claude", "f", script, &[("BYKIT_STATS", "off")]),
+    ] {
+        let reply = ask(agent, session, command, env);
+        assert!(reply.is_null(), "{session}: {reply}");
     }
 }
 

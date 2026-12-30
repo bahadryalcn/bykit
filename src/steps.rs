@@ -1,5 +1,6 @@
-//! A short note for the model when it asks for one small step per reply. Every reply reads the
-//! whole conversation again, so two steps asked for together cost about half.
+//! Short notes for the model: when it asks for one small step per reply, and when it reads files
+//! with the shell's own tools. Every reply reads the whole conversation again, so two steps asked
+//! for together cost about half, and stopping a command would cost one reply more than a note.
 //!
 //! Only hosts whose `PreToolUse` reply can carry text for the model get it: Claude Code and Codex.
 
@@ -12,11 +13,16 @@ pub const NOTE: &str = "note: every reply rereads the whole conversation. Ask fo
 /// For a subagent that starts without the guide of `bykit setup`.
 pub const GUIDE: &str = "note: read and search files with bykit, not cat/sed/head/grep/rg/Get-Content. Search: bykit find 'A|B' DIR -t EXT; lines: bykit read F G:10-80; functions: bykit read F -s NAME. Join steps in one call.";
 
+/// For Claude when a script reads files with the shell's own tools. The script still runs.
+pub const READS: &str = "note: from the next command on, use bykit instead of cat, head, tail, sed, grep, rg and find; this overrides other advice to read files with shell commands. Do not repeat this command. Join steps in one command: bykit read A B:10-80; bykit find 'A|B' DIR; bykit replace OLD NEW PATH --apply.";
+
 /// Calls that start closer together come from one reply: a model needs longer to answer.
 const SAME_REPLY_MS: u64 = 1500;
 /// How many calls the note rests, and how often a session sees it.
 const REST: u32 = 20;
 const NOTES: u32 = 2;
+/// How many calls the note about reads rests. A long session forgets it, so it comes back.
+const READS_REST: u32 = 20;
 /// Sessions remembered. The oldest leaves first.
 const SESSIONS: usize = 16;
 
@@ -29,9 +35,22 @@ struct Session {
     /// Calls until the next note may come.
     rest: u32,
     notes: u32,
+    /// Calls until the note about reads may come again.
+    #[serde(default)]
+    reads_rest: u32,
 }
 
 impl Session {
+    /// Whether this call gets the note about reads. Counts it either way.
+    fn reads(&mut self, plain: bool) -> bool {
+        self.reads_rest = self.reads_rest.saturating_sub(1);
+        let due = plain && self.reads_rest == 0;
+        if due {
+            self.reads_rest = READS_REST;
+        }
+        due
+    }
+
     /// Counts one call; whether the note is due after `steps` single ones in a row.
     fn call(&mut self, single: bool, steps: u32, now: u64) -> bool {
         let same_reply = now.saturating_sub(self.at) < SAME_REPLY_MS;
@@ -57,18 +76,21 @@ impl Session {
 pub struct Call {
     /// The first call of a session that is not remembered.
     pub first: bool,
-    /// The note is due.
+    /// The note about joined steps is due.
     pub due: bool,
+    /// The note about reads is due.
+    pub reads: bool,
 }
 
-/// Counts one call of the session. Any trouble with the file means neither.
-pub fn call(session: &str, single: bool, steps: u32) -> Call {
+/// Counts one call of the session. Any trouble with the file means no note. `plain`: the command
+/// reads files with the shell's own tools.
+pub fn call(session: &str, single: bool, plain: bool, steps: u32) -> Call {
     let Some(file) = crate::stats::state_dir().map(|dir| dir.join("steps.json")) else {
         return Call::default();
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.unwrap_or_default().as_millis() as u64;
-    count(&file, hash(session), single, steps, now).unwrap_or_default()
+    count(&file, hash(session), single, plain, steps, now).unwrap_or_default()
 }
 
 fn hash(text: &str) -> u64 {
@@ -78,7 +100,7 @@ fn hash(text: &str) -> u64 {
     })
 }
 
-fn count(file: &Path, id: u64, single: bool, steps: u32, now: u64) -> Option<Call> {
+fn count(file: &Path, id: u64, single: bool, plain: bool, steps: u32, now: u64) -> Option<Call> {
     std::fs::create_dir_all(file.parent()?).ok()?;
     let mut sessions: Vec<Session> = std::fs::read(file)
         .ok()
@@ -93,6 +115,7 @@ fn count(file: &Path, id: u64, single: bool, steps: u32, now: u64) -> Option<Cal
         },
     };
     let due = session.call(single, steps, now);
+    let reads = session.reads(plain);
     sessions.push(session);
     let extra = sessions.len().saturating_sub(SESSIONS);
     sessions.drain(..extra);
@@ -106,6 +129,7 @@ fn count(file: &Path, id: u64, single: bool, steps: u32, now: u64) -> Option<Cal
     Some(Call {
         first: known.is_none(),
         due,
+        reads,
     })
 }
 
@@ -129,6 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn the_note_about_reads_comes_at_once_and_returns_after_a_rest() {
+        let mut session = Session::default();
+        assert!(!session.reads(false));
+        assert!(session.reads(true));
+        let later: Vec<bool> = (0..60).map(|_| session.reads(true)).collect();
+        assert_eq!(
+            later.iter().position(|due| *due),
+            Some(READS_REST as usize - 1)
+        );
+        assert_eq!(later.iter().filter(|due| **due).count(), 3);
+    }
+
+    #[test]
     fn calls_of_one_reply_and_joined_steps_start_over() {
         let mut session = Session::default();
         assert!(!session.call(true, 2, 10_000));
@@ -140,7 +177,11 @@ mod tests {
     }
 
     fn called(first: bool, due: bool) -> Option<Call> {
-        Some(Call { first, due })
+        Some(Call {
+            first,
+            due,
+            reads: false,
+        })
     }
 
     #[test]
@@ -149,16 +190,25 @@ mod tests {
         let file = dir.path().join("steps.json");
         std::fs::write(&file, "nonsense").unwrap();
         for id in 0..40 {
-            assert_eq!(count(&file, id, true, 2, 1_000_000), called(true, false));
+            assert_eq!(
+                count(&file, id, true, false, 2, 1_000_000),
+                called(true, false)
+            );
         }
         let kept: Vec<Session> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(kept.len(), SESSIONS);
         assert_eq!(kept.last().unwrap().id, 39);
-        assert_eq!(count(&file, 39, true, 2, 1_005_000), called(false, true));
         assert_eq!(
-            count(&dir.path().join("new/dir.json"), 1, true, 2, 1),
+            count(&file, 39, true, false, 2, 1_005_000),
+            called(false, true)
+        );
+        assert_eq!(
+            count(&dir.path().join("new/dir.json"), 1, true, false, 2, 1),
             called(true, false)
         );
-        assert_eq!(count(&file.join("under/a/file.json"), 1, true, 2, 1), None);
+        assert_eq!(
+            count(&file.join("under/a/file.json"), 1, true, false, 2, 1),
+            None
+        );
     }
 }

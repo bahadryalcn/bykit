@@ -1187,7 +1187,11 @@ Antigravity the `SessionStart` reminder says the same.
 Claude Code starts its `Explore` and `Plan` subagents without the user's `CLAUDE.md`, so they
 never see the guide of `bykit setup`. Their first call (`agent_type` in the event) gets a short
 form of it in the same field, unless it already runs bykit.
-`BYKIT_STATS=off` or `BYKIT_HOOK_STRICT=0` turns both notes off, and nothing is written.
+In a long session Claude goes back to `cat`, `sed -n` and `grep`. When a script reads files with
+them and is not rewritten, `bykit hook claude` lets it run and adds one line that names the bykit
+commands to use from the next call on. It rests for the next 19 calls. Scripts with a
+here-document, pipes from other programs and commands that already run bykit get none.
+`BYKIT_STATS=off` or `BYKIT_HOOK_STRICT=0` turns all these notes off, and nothing is written.
 
 #### Output compaction after a call (`PostToolUse`)
 
