@@ -300,7 +300,7 @@ jobs:
       PART: ${{ matrix.part }}
       OUT: ${{ github.workspace }}/bench-out
       CHOSEN: ${{ inputs.parts }}
-      REFERENCES: ${{ inputs.references || 'v0.4.32 v0.4.33 v0.4.34 v0.4.35 v0.4.36 v0.4.37' }}
+      REFERENCES: ${{ inputs.references || 'v0.4.32 v0.4.33 v0.4.34 v0.4.35 v0.4.36 v0.4.37 v0.4.38' }}
     defaults:
       run:
         shell: bash
