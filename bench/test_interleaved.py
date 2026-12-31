@@ -77,6 +77,8 @@ class Parts(unittest.TestCase):
         self.assertEqual([len(interleaved.plan(name)["reports"]) for name in ("all", "linux", "macos")], [2, 1, 1])
 
     def test_parts_measured_again_need_no_build_and_get_new_names(self):
+        plan = interleaved.plan("all", "macos-agents-cli", again=True, reports=True)
+        self.assertEqual((plan["builds"], [r["platform"] for r in plan["reports"]]), ([], ["linux", "macos"]))
         plan = interleaved.plan("windows", "fixtures|shot", again=True)
         self.assertEqual((plan["builds"], plan["reports"]), ([], []))
         self.assertEqual(plan["parts"], ["windows-fixtures", "windows-shot"])

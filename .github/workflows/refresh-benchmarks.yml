@@ -27,6 +27,10 @@ on:
         description: Only make the Windows report, with the build of build_run, when the reference PC is too busy
         type: boolean
         default: false
+      reports:
+        description: Make the Linux and macOS reports again too, with the builds of build_run
+        type: boolean
+        default: false
   push:
     branches: ['bench-refresh/**']
 permissions:
@@ -101,12 +105,14 @@ jobs:
           PLATFORM: ${{ inputs.platform || 'all' }}
           PARTS: ${{ inputs.parts }}
           BUILD_RUN: ${{ inputs.build_run }}
+          REPORTS: ${{ inputs.reports }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           again=()
           if [[ -n "$BUILD_RUN" ]]; then
             again=(--again)
+            [[ "$REPORTS" != true ]] || again+=(--reports)
             # The files name this commit as their source, so the build must come from the same sources.
             sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq .head_sha)
             git fetch --quiet --depth 1 origin "$sha"
@@ -157,7 +163,7 @@ jobs:
 
   measure:
     needs: [plan, build]
-    if: needs.plan.outputs.reports != '[]'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.reports != '[]' && (needs.build.result == 'success' || needs.plan.outputs.builds == '[]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -178,6 +184,8 @@ jobs:
         with:
           name: build-${{ matrix.platform }}
           path: target/release
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
       - run: chmod +x target/release/bykit
       - name: Install comparison tools
         run: bash .github/scripts/bench-tools.sh

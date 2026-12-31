@@ -175,11 +175,11 @@ def command(item, part, run, references, tag, candidate, out, extra, peak=False)
     return cmd, env
 
 
-def plan(platform, parts="", again=False):
+def plan(platform, parts="", again=False, reports=False):
     """The matrices of the workflow. The Windows reports are made on the reference PC, not there.
 
     `parts` is an expression that names some of PARTS, or what custom() reads. `again` measures
-    them with the build of an earlier run: no new build, no reports."""
+    them with the build of an earlier run: no new build, and reports only on request."""
     hosts = [name for name in HOSTS if platform in ("all", name)]
     new = [] if again else hosts
     wanted = custom(parts) if "=" in parts else [
@@ -188,7 +188,8 @@ def plan(platform, parts="", again=False):
     if not chosen:
         sys.exit(f"No part of {platform} matches {parts!r}")
     return {"builds": [{"platform": name, "os": HOSTS[name]} for name in new],
-            "reports": [{"platform": name, "os": HOSTS[name]} for name in new if name != "windows"],
+            "reports": [{"platform": name, "os": HOSTS[name]}
+                        for name in (hosts if reports else new) if name != "windows"],
             "parts": chosen, "runs": list(AGAIN if again else RUNS)}
 
 
@@ -199,8 +200,9 @@ def main(argv=None):
         p.add_argument("--plan", choices=("all", *HOSTS), required=True)
         p.add_argument("--parts", default="", help="Only the parts that this expression matches, or new ones")
         p.add_argument("--again", action="store_true", help="With the build of an earlier run")
+        p.add_argument("--reports", action="store_true", help="Also the Linux and macOS reports")
         args = p.parse_args(argv)
-        for name, jobs in plan(args.plan, args.parts, args.again).items():
+        for name, jobs in plan(args.plan, args.parts, args.again, args.reports).items():
             print(f"{name}={json.dumps(jobs)}")
         return
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

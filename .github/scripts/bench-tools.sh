@@ -23,16 +23,10 @@ if [[ "$PLATFORM" == windows ]]; then
   # Not into a folder `rg`: beside rg.exe, Git Bash takes that for the command and finds nothing.
   python -m zipfile -e pkg.zip ripgrep
   cp ripgrep/*/rg.exe .
-  url=https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-windows-x86_64.zip
-  # The vendor removed 0.1.7. The archived copy holds the same bgrep.exe as the local runs.
-  # Without it only the bgrep call of one part fails, not every Windows job.
-  if curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.zip &&
-    echo "3b605dbf4b978b3103d4e05b08bbd99ee5a716c74cdace4392500c1c24a27502 *pkg.zip" | sha256sum -c -; then
-    python -m zipfile -e pkg.zip bgrep-files
-    cp bgrep-files/bgrep.exe .
-  else
-    echo "::warning::bgrep could not be fetched"
-  fi
+  bgrep=29273ae076bcbbf5a9d82dd2301fdd87c18a39e2429a71e727b3a8647c03f4d2
+  get "https://anoma.ly/release/bgrep/files/$bgrep/bgrep-0.1.9-windows-x64.zip" "$bgrep"
+  python -m zipfile -e pkg.zip bgrep-files
+  cp "$(find bgrep-files -name bgrep.exe -print -quit)" .
   if [[ -n "${WINDOWS_REPORT:-}" ]]; then
     # The reports have the rows of the other tools too, at the versions of the reference PC.
     python -m pip install playwright==1.65.2
@@ -79,21 +73,18 @@ echo "$PWD" >> "$GITHUB_PATH"
 echo "$PWD/venv/bin" >> "$GITHUB_PATH"
 echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
-# bgrep
+# bgrep, from the vendor's release feed. The address holds the digest, so it stays this version.
 if [[ "$PLATFORM" == linux ]]; then
-  arch=linux-x86_64
-  digest=586cddd2dbc54117ced66a79bc00991a5af8ebf37966ae2d01c52ecd222769fe
+  arch=linux-x64
+  digest=329abdc0d96467cb97d56cbfdc4f8c64dff051c97ae284deccbf1e81ac6d37fb
 else
   arch=macos-arm64
-  digest=703ec8375514d3df9766e55b6d1fb4808be2fe4a436f2adfa0be6fab77621880
+  digest=dee688d0274f37107aac96eafc5f37cba7df2dbac00aa06e11bc685c518c37d1
 fi
-# The vendor removed 0.1.7 on or before 2026-12-24. The archived copy has the same digest.
-url="https://blood-lang.org/releases/bgrep/v0.1.7/bgrep-0.1.7-$arch.tar.gz"
-# Without it only the bgrep step fails, after what needs no bgrep was measured.
-if { curl -fsSL --retry 3 "$url" -o pkg.tgz ||
-    curl -fsSL --retry 5 --retry-all-errors "https://web.archive.org/web/20261211122354id_/$url" -o pkg.tgz; } &&
-  echo "$digest  pkg.tgz" | shasum -a 256 -c -; then
-  tar -xzf pkg.tgz bgrep
-else
-  echo "::warning::bgrep could not be fetched"
-fi
+curl -fsSL --retry 5 --retry-all-errors "https://anoma.ly/release/bgrep/files/$digest/bgrep-0.1.9-$arch.tar.gz" -o pkg.tgz
+echo "$digest  pkg.tgz" | shasum -a 256 -c -
+mkdir -p bgrep-files
+tar -xzf pkg.tgz -C bgrep-files
+cp "$(find bgrep-files -name bgrep -type f -print -quit)" bgrep.new
+mv bgrep.new bgrep
+chmod +x bgrep
