@@ -1,0 +1,10 @@
+{
+  "tag": "v0.4.39",
+  "previous": "v0.4.38",
+  "exceptions": [
+    {"case": "cli | macos | Usual tools | single | Free a port: kill the listener until the port accepts no connection | Release port | bykit port --kill", "metric": "medianMs", "maximum": 13.41, "reason": "In two side-by-side runs of 100 calls the median was 15.0 and 13.0 ms against 11.0 and 11.4 ms for 0.4.38, and the mean 1.0 and 1.1 ms higher. The code of port did not change since 0.4.38, and 0.4.36 took 15.3 and 13.7 ms in the same runs.", "followUp": "Measure how the calls spread over the waiting steps of port --kill on macOS."},
+    {"case": "cli | windows | Log summary | large | Generic test log (5,000 tests, 3 failures) | Failure summary | bykit run --", "metric": "tokens", "maximum": 162, "reason": "The output ends with the random name of its log. In four side-by-side runs of 100 calls the mean was 0.3 and 0.7 tokens lower and 0.6 and 0.6 higher than that of 0.4.35. The guard counts the two higher runs.", "followUp": "Leave the random name of the log out of the count."},
+    {"case": "cli | windows | Usual tools | small | Understand a 976-line file (declarations: 37) | Declaration outline | bykit read --outline", "metric": "cpuMs", "maximum": 6.7, "reason": "Windows counts CPU time in ticks of 15.6 ms. In two side-by-side runs of 100 calls the mean was 11.6 and 5.9 ms against 5.0 and 4.1 ms for 0.4.32. The wall time was within 0.1 ms, and the code of read did not change since 0.4.38.", "followUp": "Profile read --outline against 0.4.32 with an instruction count instead of ticks."},
+    {"case": "perf | run noisy test output digest (~150 KB, 3 failures)", "metric": "tokens", "maximum": 178, "reason": "The digest ends with the path of its log, which is longer on the GitHub runner, and with a random name. On one PC, 0.4.38 and 0.4.39 gave 161 to 164 tokens in 12 runs each, and the code of run did not change since.", "followUp": "Leave the folder of the log out of the count."}
+  ]
+}

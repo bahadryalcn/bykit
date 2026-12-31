@@ -7,6 +7,64 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.39
+
+This release changes one thing: when Claude Code reads files with `cat`, `sed`,
+`grep` and the like, the hook lets the command run and adds one line that names
+the Bykit commands. The line rests for the next 19 calls. The code of every
+measured command is the same as in 0.4.38.
+
+It uses the **16-prompt check** again. Terra 6.1 at low effort ran eight tasks
+once with Bykit and once without, alternating which arm ran first. All 16
+answers were correct and no command failed. The control had no Bykit calls. The
+enabled arm made 15, at least one per task.
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 310,641 | 282,772 |
+| Uncached input plus output | 51,769 | 38,115 |
+| Wall time | 80.124 s | 74.812 s |
+| Tool calls | 12 | 11 |
+
+Total tokens came out 8.97% fewer, against 8.89% on 0.4.38. The gain comes from
+two tasks: repair used 14,947 fewer with one call less, and log 13,726 fewer
+because of a shorter result. The other six used 15 to 213 tokens **more** than
+the control. This is a single round with one model, so it measures neither
+billing nor typical savings. It does not show an effect of the change either:
+Terra runs in Codex, and the line is for Claude Code. The
+[numeric record](results/ai/0.4.39.quick.json) has every task.
+
+A trial hook with the same line ran with Claude Opus 5.6 at low effort on four
+small tasks, one run each. In both tasks that went on after the line, Claude used
+Bykit from the next command on. An earlier trial refused the first such command
+instead, and took 18 replies against 15 without a hook. These runs are too few to
+state a saving.
+
+**The machine preflight found no slowdown from this release.** It ran side by
+side with 0.4.32 to 0.4.38, call by call, at least twice for each case. 825
+measurements over a limit between the reports did not come back there. Three did.
+Of the eight targets due from 0.4.38, seven are met or did not come back. The
+[four exceptions](exceptions/v0.4.39.json) keep their original targets due at
+the next stable release:
+
+- Wall time of `port --kill` on macOS: a median of 15.0 and 13.0 ms against 11.0
+  and 11.4 ms for 0.4.38, with a mean about 1 ms higher. 0.4.36 took 15.3 and
+  13.7 ms in the same runs.
+- CPU time of `read --outline` on Windows: a mean of 11.6 and 5.9 ms against 5.0
+  and 4.1 ms for 0.4.32. Windows counts CPU time in ticks of 15.6 ms. The wall
+  time was within 0.1 ms.
+- The summary of a generic test log: 162 tokens against 160. It ends with the
+  random name of its log. The mean of 100 calls was lower than that of 0.4.35 in
+  two runs and higher in two, each time by less than one token.
+- The digest of a noisy test run: 178 tokens against 173. It ends with the path of
+  its log, which is longer on the runner. On one PC, 0.4.38 and 0.4.39 gave the
+  same 161 to 164 tokens. This target was inherited. The guard lets this release
+  defer it, and no other inherited one.
+
+The large `replace` ran on the reference PC again. The Windows report was made on
+a GitHub-hosted runner with Windows Server 2025, as for 0.4.38. The bgrep rows use
+bgrep 0.1.9, because its author removed 0.1.7.
+
 ## v0.4.38
 
 This release changes one thing: Claude Code's `Explore` and `Plan` subagents,

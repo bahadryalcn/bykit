@@ -51,6 +51,11 @@ QUICK = {
         "source": "82f07594086f158c92660db891a1515a7f813ce0",
         "failed": {},
     },
+    "v0.4.39": {
+        "previous": "v0.4.38",
+        "source": "474b9e935f280025270373e0d3cc279a7bb7f9e5",
+        "failed": {},
+    },
 }
 # The releases that may defer a target they inherited from the release before. The owner allowed any for
 # the first two. None: any target. Otherwise only the ones named here.
@@ -63,6 +68,7 @@ DEFER_AGAIN = {
     # The digest ends with the path of its log, which is longer on the runner than on the reference PC.
     "v0.4.37": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
     "v0.4.38": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
+    "v0.4.39": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
 }
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
 HIGHER_BETTER = {

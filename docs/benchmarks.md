@@ -6,7 +6,7 @@ The command matrix below measures command output: the tokens in a command and
 what it prints. Its percentages, including the matched median, are not session
 savings and cannot be applied to a whole model session.
 
-The Bykit <!--bench:session.version-->0.4.38<!--/bench--> session check ran eight
+The Bykit <!--bench:session.version-->0.4.39<!--/bench--> session check ran eight
 short tasks once with Bykit and once without on Terra 6.1 at low effort. Totals
 include cache reads.
 
@@ -14,35 +14,33 @@ include cache reads.
 
 | Task | Total without | Total with | Uncached + output without | Uncached + output with |
 | --- | ---: | ---: | ---: | ---: |
-| Find failed orders in a log | 43,207 | 29,253 | 18,337 | 4,393 |
-| Trace a tax calculation | 61,259 | 44,894 | 5,613 | 4,905 |
-| Fix tax code and run tests | 61,027 | 46,085 | 5,573 | 5,707 |
-| Query a database | 44,423 | 44,264 | 4,839 | 4,656 |
-| Read two pricing settings | 29,184 | 29,247 | 4,360 | 4,384 |
-| Read three config files | 29,111 | 29,414 | 4,319 | 4,474 |
-| Inspect one function | 29,359 | 29,238 | 4,401 | 4,354 |
-| Count matches in the source tree | 29,435 | 45,527 | 4,580 | 5,665 |
-| All eight tasks | 327,005 | 297,922 | 52,022 | 38,538 |
+| Find failed orders in a log | 43,179 | 29,453 | 18,323 | 4,509 |
+| Trace a tax calculation | 44,808 | 44,968 | 5,222 | 5,006 |
+| Fix tax code and run tests | 61,257 | 46,310 | 5,656 | 5,912 |
+| Query a database | 44,306 | 44,321 | 4,794 | 4,694 |
+| Read two pricing settings | 29,160 | 29,287 | 4,348 | 4,404 |
+| Read three config files | 29,215 | 29,428 | 4,388 | 4,499 |
+| Inspect one function | 29,239 | 29,396 | 4,469 | 4,461 |
+| Count matches in the source tree | 29,477 | 29,609 | 4,569 | 4,630 |
+| All eight tasks | 310,641 | 282,772 | 51,769 | 38,115 |
 
 <!--/bench-->
 
-Total tokens came out <!--bench:session.total-change-->8.89% fewer<!--/bench--> with Bykit.
-Tool calls were <!--bench:session.raw.tools-->13<!--/bench--> without and <!--bench:session.new.tools-->12<!--/bench--> with,
-and wall time <!--bench:session.raw.time-->99.1 s<!--/bench--> and <!--bench:session.new.time-->95.2 s<!--/bench-->.
+Total tokens came out <!--bench:session.total-change-->8.97% fewer<!--/bench--> with Bykit.
+Tool calls were <!--bench:session.raw.tools-->12<!--/bench--> without and <!--bench:session.new.tools-->11<!--/bench--> with,
+and wall time <!--bench:session.raw.time-->80.1 s<!--/bench--> and <!--bench:session.new.time-->74.8 s<!--/bench-->.
 Both sides answered <!--bench:session.new.correct-->8/8<!--/bench--> correctly. The log task
-gained clearly, because the summary of a log is short. The trace task used <!--bench:session.trace.saved-->16,365<!--/bench--> and the repair task <!--bench:session.repair.saved-->14,942<!--/bench--> fewer tokens with Bykit, with one call less each. The count task used <!--bench:session.count.added-->16,092<!--/bench--> more, because the model made a second call.
+gained clearly, because the summary of a log is short. The repair task used <!--bench:session.repair.saved-->14,947<!--/bench--> fewer tokens with Bykit, with one call less.
 The PC was busy with other work, so the times say little.
-The other four differed by <!--bench:session.rest.max-->303<!--/bench--> tokens or less.
+The other six differed by <!--bench:session.rest.max-->213<!--/bench--> tokens or less.
 The log task accounts for <!--bench:session.log-share-->all<!--/bench--> of the uncached saving.
 
-The same check on Bykit <!--bench:session.previous.version-->0.4.37<!--/bench--> came out
-<!--bench:session.first.total-change-->12.34% more<!--/bench--> in its
-[first round](../bench/results/candidates/0.4.37/8d13e9d/README.md) and <!--bench:session.previous.total-change-->9.35% fewer<!--/bench--> in the second, after a fix to its short guide. One run per task varies that much.
+The same check on Bykit <!--bench:session.previous.version-->0.4.38<!--/bench--> came out <!--bench:session.previous.total-change-->8.89% fewer<!--/bench-->, but there the trace task also took one call less with Bykit and the count task one more. One run per task varies that much.
 
 This is one model, short tasks and one run per condition. It does not predict
 typical savings, speed or billing, and general session-level savings are not yet
-demonstrated. See the [numeric record](../bench/results/ai/0.4.38.quick.json),
-the [release check](../bench/release-guard.md#v0438) and the
+demonstrated. See the [numeric record](../bench/results/ai/0.4.39.quick.json),
+the [release check](../bench/release-guard.md#v0439) and the
 [earlier session trial](../bench/results/agent-trials/2026-12-15-candidate/README.md).
 
 ### Longer tasks on Claude
@@ -110,7 +108,7 @@ When several suites report the same pair, we use the first suite in this order r
 | Logs, tests and browser | Selected facts, PNG counts and unchecked latency cannot establish the same response. These are reference data. |
 | MCP and CLI | Each batch item must match its own CLI output in order. Transport headings and navigation footers count toward tokens. Warm server timings exclude server startup. |
 
-The source for this page is [Bykit <!--bench:version-->0.4.38<!--/bench-->](../bench/results/current/). The Windows, Linux and macOS runs use the same release version. Compare tools within a single host. Hardware, file systems and background work vary. CLI timings use seven interleaved trials after two warmups, with one warmup for the large write. The full-line bgrep suite uses 15 timed trials. Browser and test runner counts vary by case.
+The source for this page is [Bykit <!--bench:version-->0.4.39<!--/bench-->](../bench/results/current/). The Windows, Linux and macOS runs use the same release version. Compare tools within a single host. Hardware, file systems and background work vary. CLI timings use seven interleaved trials after two warmups, with one warmup for the large write. The full-line bgrep suite uses 15 timed trials. Browser and test runner counts vary by case.
 
 The log example checks that all three failures, the totals and the exit code survive in nine trials. Its token reduction describes a summary of a synthetic 5,000-test log. The full log and the summary serve different purposes and do not enter the matched median. The matrix includes every partial or skipped command from the current reports. Historical agent sessions are excluded.
 
