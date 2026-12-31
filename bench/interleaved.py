@@ -108,8 +108,11 @@ def custom(text):
     for word in text.split():
         name, _, spec = word.partition("=")
         harness, only, scale = (*spec.split(":"), "", "")[:3]
-        if name in PARTS or name.split("-")[0] not in HOSTS or harness not in ("usual", "agents", "log"):
+        if name in PARTS or name.split("-")[0] not in HOSTS or harness not in ("usual", "agents", "log", "tokf"):
             sys.exit(f"Not a part: {word}")
+        if harness == "tokf":
+            found[name] = [call("extra", label="tokf", full=True, extra=["tokf"])]
+            continue
         found[name] = [call(harness, only, scale, True, runs=None if harness == "log" else 100)]
     return found
 
