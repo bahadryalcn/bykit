@@ -2501,10 +2501,26 @@ fn inspection_note(cli: &Cli, body: &Body) -> Option<String> {
         }
         // Give multi-file counts an explicit unit and a total without another scan.
         Command::Find(args)
-            if args.count && args.pattern_flag.len() <= 1 && body.text.contains('\n') =>
+            if args.count
+                && !(args.as_grep || args.as_rg || args.invert)
+                && args.pattern_flag.len() <= 1
+                && (args.pattern_flag.len() == 1 || body.text.contains('\n')) =>
         {
             let total = body.total?;
-            (total > 1).then(|| format!("note: {total} matching lines total"))
+            let sum = (total > 1 && body.text.contains('\n'))
+                .then(|| format!("{total} matching lines total"));
+            let example = args.pattern_flag.first().and_then(|pattern| {
+                let (file, _) = body.text.lines().next()?.rsplit_once(": ")?;
+                let line = search::lines::example(
+                    pattern,
+                    args.ignore_case,
+                    args.literal,
+                    std::path::Path::new(file),
+                )?;
+                Some(format!("e.g. {line}"))
+            });
+            let parts: Vec<String> = sum.into_iter().chain(example).collect();
+            (!parts.is_empty()).then(|| format!("note: {}", parts.join(", ")))
         }
         Command::Find(args)
             if !args.enclosing && !args.files && !args.count && body.heads.len() == 1 =>

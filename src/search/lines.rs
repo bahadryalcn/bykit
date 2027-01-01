@@ -96,6 +96,42 @@ pub fn search(query: &Query, patterns: &[String], shown: Shown) -> Result<Body> 
     Ok(out.body((!partial.is_empty()).then(|| partial.join("; "))))
 }
 
+fn compiled(pattern: &str, ignore_case: bool, literal: bool) -> Result<regex::Regex> {
+    let text = if literal || not_a_regex(pattern) {
+        regex::escape(pattern)
+    } else {
+        pattern.to_owned()
+    };
+    RegexBuilder::new(&text)
+        .case_insensitive(ignore_case)
+        .build()
+        .map_err(|e| input(e.to_string()))
+}
+
+/// The first line of `file` with a match, as `FILE:LINE: text`: a count with it shows what the
+/// pattern found, so nobody has to search again to see that.
+pub fn example(pattern: &str, ignore_case: bool, literal: bool, file: &Path) -> Option<String> {
+    /// A longer part of the line says no more.
+    const CHARS: usize = 80;
+    let regex = compiled(pattern, ignore_case, literal).ok()?;
+    let bytes = std::fs::read(file).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (index, line, place) = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .enumerate()
+        .find_map(|(index, line)| Some((index, line, regex.find(line)?)))?;
+    let cut = line.len() - line.trim_start().len();
+    let start = place.start().saturating_sub(cut);
+    let line = clip_around(
+        line.trim(),
+        start,
+        place.end().saturating_sub(cut).max(start),
+        CHARS,
+    );
+    Some(format!("{}:{}: {line}", display(file), index + 1))
+}
+
 struct Found<'a> {
     query: &'a Query<'a>,
     regex: regex::Regex,
@@ -109,16 +145,13 @@ struct Found<'a> {
 impl<'a> Found<'a> {
     fn new(query: &'a Query<'a>, patterns: &[String], shown: Shown) -> Result<Self> {
         let text = match patterns {
-            [] if query.literal || not_a_regex(query.pattern) => regex::escape(query.pattern),
             [] => query.pattern.to_owned(),
-            [only] if query.literal || not_a_regex(only) => regex::escape(only),
             [only] => only.clone(),
             several => any_of(several, query.literal),
         };
-        let regex = RegexBuilder::new(&text)
-            .case_insensitive(query.ignore_case)
-            .build()
-            .map_err(|e| input(e.to_string()))?;
+        // `any_of` has escaped its texts.
+        let literal = query.literal && patterns.len() < 2;
+        let regex = compiled(&text, query.ignore_case, literal)?;
         Ok(Self {
             query,
             regex,

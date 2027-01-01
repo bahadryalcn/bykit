@@ -62,7 +62,7 @@ fn repeated_patterns_count_files_and_lines_independently() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(
         text.trim(),
-        "\"a+\": 1 file, 2 lines, 3 matches\n\"both\": 2 files, 3 lines, 3 matches\n\"absent\": 0 files, 0 lines, 0 matches\nnote: scanned 2 text files for all patterns"
+        "\"a+\": 1 file, 2 lines, 3 matches, e.g. src/a.js:1: a+ a+\n\"both\": 2 files, 3 lines, 3 matches, e.g. src/a.js:2: both a+\n\"absent\": 0 files, 0 lines, 0 matches\nnote: scanned 2 text files for all patterns"
     );
     let (_, json) = s.run(&[&["--json"][..], &args].concat());
     let parsed: Value = serde_json::from_str(&json).unwrap();
@@ -129,9 +129,9 @@ fn repeated_patterns_preserve_search_encoding_and_line_semantics() {
     assert_eq!(
         text.lines().collect::<Vec<_>>(),
         [
-            "\"^alpha\": 3 files, 12002 lines, 12002 matches",
-            "\"beta$\": 3 files, 3 lines, 3 matches",
-            "\"^alpha\": 3 files, 12002 lines, 12002 matches",
+            "\"^alpha\": 3 files, 12002 lines, 12002 matches, e.g. big:1: alpha",
+            "\"beta$\": 3 files, 3 lines, 3 matches, e.g. big:12002: beta",
+            "\"^alpha\": 3 files, 12002 lines, 12002 matches, e.g. big:1: alpha",
             "note: scanned 3 text files for all patterns, 1 binary"
         ]
     );
@@ -275,7 +275,10 @@ fn multi_file_counts_show_matching_line_total_without_altering_stdout() {
         .unwrap();
     assert!(result.status.success());
     assert_eq!(result.stdout, b"a.rs: 2\nb.rs: 1\n");
-    assert_eq!(result.stderr, b"note: 3 matching lines total\n");
+    assert_eq!(
+        result.stderr,
+        b"note: 3 matching lines total, e.g. a.rs:1: needle needle\n"
+    );
     for flags in [
         &["--json"][..],
         &["--all"],

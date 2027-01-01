@@ -131,3 +131,25 @@ fn edit_accepts_apply() {
         "all\n"
     );
 }
+
+#[test]
+fn a_count_shows_what_the_pattern_found() {
+    let dir = project();
+    let find = |args: &[&str]| bykit(dir.path(), &[&["find", "-c"], args].concat(), "");
+    let (code, text) = find(&["-e", "const [bc]", "-e", "absent", "-e", "END", "-i", "."]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        lines[..3],
+        [
+            "\"const [bc]\": 2 files, 3 lines, 3 matches, e.g. app/src/one.ts:2: const b = 2;",
+            "\"absent\": 0 files, 0 lines, 0 matches",
+            "\"END\": 1 file, 1 line, 1 match, e.g. app/src/one.ts:4: end",
+        ],
+        "{text}"
+    );
+    let note = "note: 3 matching lines total, e.g. app/src/one.ts:2: const b = 2;";
+    assert!(find(&["-e", "const", "."]).1.ends_with(note));
+    // Without `-e` and for a pipe the output is as before.
+    assert_eq!(find(&["const", "docs"]).1, "docs/page.astro: 1");
+}

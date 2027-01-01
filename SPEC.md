@@ -655,7 +655,10 @@ does not quietly differ from the tool it stands in for:
 Repeated `-e` patterns without `--count` find the lines that match any of them, as in rg.
 With two to 32 patterns, `bykit find -c -e P -e Q -- PATH` shares one directory walk
 and reads each file once. Totals follow argument order. A line matching both
-patterns counts once for each. Two non-overlapping hits of one pattern on that
+patterns counts once for each. Each pattern's line ends with its first hit in path order,
+`, e.g. FILE:LINE: text`, with at most 80 characters around the match; a single pattern
+given with `-c -e` has it in the note below the counts. The `counts` array is without it. Two
+non-overlapping hits of one pattern on that
 line count as one line and two matches. Use `--json` for the `counts` array of
 `{pattern, files, lines, matches}`. The extra `scannedFiles` and `binaryFiles`
 fields count successfully scanned text files and files where binary detection

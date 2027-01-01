@@ -1343,7 +1343,6 @@ fn broken(pattern: &str) -> bool {
     }
 }
 
-/// What `find` searches for and what it shows.
 /// One regular expression for a line that matches any of `patterns`.
 pub fn any_of(patterns: &[String], literal: bool) -> String {
     let parts: Vec<String> = patterns
@@ -1832,6 +1831,8 @@ type Counted = (bool, Vec<(usize, usize, usize)>);
 struct PatternTotals {
     /// Files, lines and matches of each pattern.
     patterns: [(usize, usize, usize); MAX_PATTERNS],
+    /// The first file of each pattern, in path order.
+    first: [Option<PathBuf>; MAX_PATTERNS],
     scanned: usize,
     binary: usize,
     /// With a deadline: the walk may count files that come after the first one that is left
@@ -1840,7 +1841,7 @@ struct PatternTotals {
 }
 
 impl PatternTotals {
-    fn add(&mut self, (binary, found): Counted) {
+    fn add(&mut self, path: &Path, (binary, found): Counted) {
         *if binary {
             &mut self.binary
         } else {
@@ -1851,6 +1852,10 @@ impl PatternTotals {
             total.0 += 1;
             total.1 += lines;
             total.2 += matches;
+            let first = &mut self.first[pattern];
+            if first.as_deref().is_none_or(|first| path < first) {
+                *first = Some(path.to_path_buf());
+            }
         }
     }
 }
@@ -1927,7 +1932,7 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
                 if query.deadline.is_some() {
                     totals.files.push((path.to_path_buf(), counted));
                 } else {
-                    totals.add(counted);
+                    totals.add(path, counted);
                 }
             }
             Ok(None)
@@ -1936,7 +1941,7 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
     let mut totals = totals.into_inner().unwrap_or_else(|e| e.into_inner());
     for (path, counted) in std::mem::take(&mut totals.files) {
         if result.unsearched.as_ref().is_none_or(|first| path < *first) {
-            totals.add(counted);
+            totals.add(&path, counted);
         }
     }
     let mut partial = Vec::new();
@@ -1960,10 +1965,16 @@ pub fn count_patterns(query: &Query, patterns: &[String]) -> Result<Body> {
         text.push(format!("Partial counts: {}", partial.join(" · ")));
     }
     let mut matched = 0;
-    for (pattern, (files, lines, occurrences)) in patterns.iter().zip(totals.patterns) {
+    let found = totals.patterns.into_iter().zip(&totals.first);
+    for (pattern, ((files, lines, occurrences), first)) in patterns.iter().zip(found) {
         matched += usize::from(files > 0);
+        let example = first
+            .as_deref()
+            .and_then(|first| lines::example(pattern, query.ignore_case, query.literal, first));
+        let example = example.map(|line| format!(", e.g. {line}"));
+        let example = example.unwrap_or_default();
         text.push(format!(
-            "{pattern:?}: {}, {}, {}",
+            "{pattern:?}: {}, {}, {}{example}",
             plural(files, "file"),
             plural(lines, "line"),
             plural(occurrences, "match")
