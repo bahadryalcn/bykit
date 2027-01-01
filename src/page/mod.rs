@@ -310,7 +310,24 @@ fn split_fill(value: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn validate_key(key: &str) -> Result<()> {
+/// The CDP modifier bits and the key of `Control+Shift+k`. `+` alone is a character.
+pub(super) fn split_key(shortcut: &str) -> (u32, &str) {
+    let (mut modifiers, mut key) = (0, shortcut);
+    while let Some((name, rest)) = key.split_once('+') {
+        let bit = match name {
+            "Alt" => 1,
+            "Control" => 2,
+            "Meta" => 4,
+            "Shift" => 8,
+            _ => break,
+        };
+        (modifiers, key) = (modifiers | bit, rest);
+    }
+    (modifiers, key)
+}
+
+fn validate_key(shortcut: &str) -> Result<()> {
+    let (_, key) = split_key(shortcut);
     if key.chars().count() == 1
         || [
             "Enter",
@@ -332,11 +349,12 @@ fn validate_key(key: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(input("--press expects a character or Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown"))
+        Err(input("--press expects a character or Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, optionally after Control+, Shift+, Alt+ or Meta+"))
     }
 }
 
-fn press(tab: &mut Tab, key: &str) -> Result<()> {
+fn press(tab: &mut Tab, shortcut: &str) -> Result<()> {
+    let (modifiers, key) = split_key(shortcut);
     let actual = if key == "Space" { " " } else { key };
     let (code, virtual_key) = match key {
         "Enter" => ("Enter".into(), 13),
@@ -367,18 +385,19 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
         "Tab" => "\t",
         _ => "",
     };
-    let character = actual.chars().count() == 1;
+    // With Control, Alt or Meta it is a shortcut, which types nothing.
+    let character = actual.chars().count() == 1 && modifiers & 7 == 0;
     // A character can be a part of a password or PIN, so errors do not show it.
     let shown = if character && key != "Space" {
         "(one character)"
     } else {
-        key
+        shortcut
     };
     // One from an earlier action may still be open.
     let _ = tab.settle_dialogs();
     let down = tab.call(
         "Input.dispatchKeyEvent",
-        json!({"type":"keyDown", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":event_text}),
+        json!({"type":"keyDown", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":event_text, "modifiers":modifiers}),
     );
     if !tab.call_sent() {
         // Then there is nothing to release.
@@ -392,7 +411,7 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
     let typed = if down.is_ok() && dialog.is_none() && character {
         let typed = tab.call(
             "Input.dispatchKeyEvent",
-            json!({"type":"char", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":actual}),
+            json!({"type":"char", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "text":actual, "modifiers":modifiers}),
         );
         dialog = dialog_at_reply(tab, &typed);
         typed
@@ -407,7 +426,7 @@ fn press(tab: &mut Tab, key: &str) -> Result<()> {
     let up = tab.with_grace(Duration::ZERO, |tab| {
         tab.release(
             "Input.dispatchKeyEvent",
-            json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key}),
+            json!({"type":"keyUp", "key":actual, "code":code, "windowsVirtualKeyCode":virtual_key, "modifiers":modifiers}),
         )
     });
     let held = dialog_at_reply(tab, &up);
@@ -742,6 +761,9 @@ fn read_sections(
 ) -> Result<(Vec<String>, Option<Value>)> {
     let is_flow = redactor.is_some();
     tab.emulate(options.size, options.theme, false)
+        .map_err(|e| e.in_phase("tab_setup"))?;
+    // In a background tab, a script's focus() changes activeElement without firing handlers.
+    tab.call("Page.bringToFront", json!({}))
         .map_err(|e| e.in_phase("tab_setup"))?;
     if options.console {
         let mut console = Console::new(since, options.network || is_flow);

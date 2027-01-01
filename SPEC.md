@@ -2889,7 +2889,10 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
 - `--press KEY`: `Input.dispatchKeyEvent` keyDown/keyUp to the focused element. KEY is a
   single character or one of `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`,
   `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`;
-  anything else exits 2 listing the names. A single character is also sent as text
+  anything else exits 2 listing the names. `Control+`, `Shift+`, `Alt+` and `Meta+` before the
+  KEY (`Control+k`, `Shift+Tab`) hold those modifiers; with `Control`, `Alt` or `Meta` nothing
+  is typed. The page is in front and has focus, so a script's `focus()` fires its handlers
+  too. A single character is also sent as text
   (`char` event) so it types. The same render wait as after a click follows each press.
   If `keyDown` was sent, even if only in part or without a reply, one `keyUp` follows, also
   after the deadline. It is never sent twice. `char` is sent only if `keyDown` worked and its
@@ -2957,6 +2960,9 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
     for one second: `the page could not be checked: …`.
   - If the tab cannot be brought to the front, the error names the action and says `before
     the click was sent` or `before its input was sent`.
+  - `--real-click X,Y` (whole CSS pixels of the viewport, such as `12,12`) clicks whatever is
+    at that point, for example the backdrop of a dialog. The checks of an element do not
+    apply. A point outside the viewport is invalid input (exit 2), and nothing is pressed.
 - If the deadline passes before `--real-click`, `--hover` or `--select` has sent its input or
   change, the error names the last known problem, as above, whenever the last check ran. If
   checks were answered but found no problem, it is `timed out after Ns before it could be checked again (raise

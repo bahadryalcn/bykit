@@ -1003,7 +1003,7 @@ struct PageArgs {
     /// Move the real mouse over a referenced control
     #[arg(long, value_name = "REF", requires = "session", conflicts_with_all = ["url", "close", "tabs", "close_tab"])]
     hover_ref: Vec<String>,
-    /// Click with real mouse input; fails if the element is hidden, covered or disabled
+    /// Click with real mouse input, also at a viewport point X,Y; fails if the element is hidden, covered or disabled
     #[arg(long, value_name = "CSS")]
     real_click: Vec<String>,
     /// Move the real mouse over the first match; fails like --real-click

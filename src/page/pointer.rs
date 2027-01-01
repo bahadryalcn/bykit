@@ -55,7 +55,10 @@ return{state:'covered',by:get('Element','localName')(cover)+(id?'#'+id:name?'.'+
 
 pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
     let flag = "--real-click";
-    let point = reach(tab, flag, selector, true, None)?;
+    let point = match viewport_point(selector) {
+        Some(point) => move_to(tab, flag, selector, point)?,
+        None => reach(tab, flag, selector, true, None)?,
+    };
     let pressed = mouse(tab, "mousePressed", point, 1);
     if !tab.call_sent() {
         // Then there is nothing to release.
@@ -78,6 +81,33 @@ pub fn click(tab: &mut Tab, selector: &str) -> Result<()> {
         Err(e) => Err(step_failed(tab, flag, selector, when, e)),
         Ok(_) => check_taken(flag, selector, dialog, held, "mouse button"),
     }
+}
+
+/// `X,Y` in CSS pixels. No CSS selector starts with a digit, so this is never one.
+fn viewport_point(target: &str) -> Option<Point> {
+    let (x, y) = target.split_once(',')?;
+    let axis = |text: &str| text.trim().parse::<u16>().ok().map(f64::from);
+    Some([axis(x)?, axis(y)?])
+}
+
+/// Move the mouse to a point of the viewport, whatever is there.
+fn move_to(tab: &mut Tab, flag: &str, target: &str, point: Point) -> Result<Point> {
+    let before = " before the click was sent";
+    tab.call("Page.bringToFront", json!({}))
+        .map_err(|e| step_failed(tab, flag, target, before, e))?;
+    if tab.dialog().is_some() {
+        let _ = tab.settle_dialogs();
+    }
+    let inside = format!("{}<innerWidth&&{}<innerHeight", point[0], point[1]);
+    if World::new().eval(tab, &inside)? != Value::Bool(true) {
+        return Err(input(format!(
+            "{flag} {target}: the point is outside the viewport"
+        )));
+    }
+    mouse(tab, "mouseMoved", point, 0).map_err(|e| step_failed(tab, flag, target, before, e))?;
+    // Let handlers of the move run before the press, as for an element.
+    tab.pause(50)?;
+    Ok(point)
 }
 
 pub fn hover(tab: &mut Tab, selector: &str) -> Result<()> {

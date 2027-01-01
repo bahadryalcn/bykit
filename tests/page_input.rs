@@ -523,6 +523,20 @@ fn real_clicks_are_trusted_and_happen_once() {
     // The button is not down, so the next click is complete.
     let text = guard.ok(&["--real-click", "#go", "--eval", log]);
     assert_eq!(last(&text), clicked("go"));
+
+    // A point clicks what is there, and one outside the page clicks nothing.
+    let text = guard.ok(&[
+        "--eval",
+        "(()=>{const e=document.querySelector('#go');e.scrollIntoView();\
+         const r=e.getBoundingClientRect();\
+         return Math.round(r.x+r.width/2)+','+Math.round(r.y+r.height/2)})()",
+    ]);
+    let point = last(&text).to_owned();
+    let text = guard.ok(&["--real-click", &point, "--eval", log]);
+    assert_eq!(last(&text), clicked("go"), "{point}");
+    let (code, text) = guard.session(&["--real-click", "9000,5"]);
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("outside the viewport"), "{text}");
     guard.finish();
 }
 

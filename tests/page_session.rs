@@ -669,6 +669,53 @@ fn key_events_have_codes_and_tab_moves_focus() {
     assert!(text.contains(r#"[["a","KeyA",65],["A","KeyA",65],["1","Digit1",49],["ArrowLeft","ArrowLeft",37],["Tab","Tab",9]],"next""#), "{text}");
 }
 
+#[test]
+fn a_page_has_focus_and_keys_take_modifiers() {
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("page-focus");
+    fs::write(guard.dir.path().join("page.html"), r#"<input id=q><button id=b>B</button><script>window.seen=[];b.onfocus=()=>seen.push('focus');document.addEventListener('keydown',e=>seen.push([e.key,e.code,e.ctrlKey,e.shiftKey,e.altKey,e.metaKey].join()));</script>"#).unwrap();
+    // A script's focus() fires its handlers, in the first call and in a later one.
+    let focus = "(b.blur(), b.focus(), JSON.stringify([document.hasFocus(), seen.splice(0)]))";
+    for url in [Some(guard.url()), None] {
+        let mut args: Vec<&str> = url.iter().map(String::as_str).collect();
+        args.extend(["--eval", focus]);
+        let (code, text, _) = guard.page(&args);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains(r#"[true,["focus"]]"#), "{text}");
+    }
+    let (code, text, _) = guard.page(&[
+        "--click",
+        "#q",
+        "--press",
+        "Control+k",
+        "--press",
+        "Shift+Tab",
+        "--press",
+        "Alt+Meta+ArrowUp",
+        "--press",
+        "+",
+        "--eval",
+        "JSON.stringify([seen, q.value])",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    for key in [
+        "k,KeyK,true,false,false,false",
+        "Tab,Tab,false,true,false,false",
+        "ArrowUp,ArrowUp,false,false,true,true",
+        "+,,false,false,false,false",
+    ] {
+        assert!(text.contains(key), "{key}: {text}");
+    }
+    // A shortcut types nothing.
+    assert!(text.contains(r#"],""]"#), "{text}");
+    for key in ["Hyper+k", "Control+", "Control+Nope"] {
+        let (code, text, _) = guard.page(&["--press", key]);
+        assert_eq!(code, 2, "{text}");
+    }
+}
+
 /// Processes whose command line mentions `needle` (the profile path: browser and helpers).
 fn processes_with(needle: &Path) -> Vec<String> {
     let needle = needle.to_string_lossy().into_owned();

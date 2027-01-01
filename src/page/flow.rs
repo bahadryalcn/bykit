@@ -288,7 +288,7 @@ const SAFE_VIEWPORT: &str = r#"!document.querySelector('frame,iframe,object,embe
 
 pub(super) fn evidence(tab: &mut Tab, path: &Path, actions: &[Action]) -> &'static str {
     if actions.iter().any(|action| supplied_value(action).is_some()
-        || matches!(action.operation(), Action::Press(key) if key.chars().count() == 1 || key == "Space"))
+        || matches!(action.operation(), Action::Press(key) if super::split_key(key).1.chars().count() == 1 || key.ends_with("Space")))
     {
         return "evidence skipped because the flow contains an input value";
     }
