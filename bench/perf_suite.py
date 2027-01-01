@@ -30,6 +30,8 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from tokens import steady
+
 try:
     import tiktoken
 
@@ -37,7 +39,7 @@ try:
     TOKEN_METHOD = "tiktoken o200k_base"
 
     def count_tokens(text: str) -> int:
-        return len(_ENC.encode(text, disallowed_special=()))
+        return len(_ENC.encode(steady(text), disallowed_special=()))
 except Exception:
     TOKEN_METHOD = "chars/4 estimate"
 

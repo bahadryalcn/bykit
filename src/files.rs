@@ -8,7 +8,11 @@ use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+    time::{Duration, Instant},
 };
 use tempfile::{NamedTempFile, TempPath};
 
@@ -256,7 +260,7 @@ struct DecodedText<'a> {
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|e| {
         let place = if e.kind() == ErrorKind::NotFound {
-            looked_in(path)
+            place_of_missing(path)
         } else {
             String::new()
         };
@@ -284,7 +288,7 @@ impl std::ops::Deref for Bytes {
 fn read_shared(path: &Path) -> Result<Bytes> {
     crate::cache::read(path).map_err(|e| {
         let place = if e.kind() == ErrorKind::NotFound {
-            looked_in(path)
+            place_of_missing(path)
         } else {
             String::new()
         };
@@ -2048,12 +2052,14 @@ pub fn edit(
     // leaves the in-memory text unchanged; later edits are checked against that text.
     let mut errors = Vec::new();
     for Labeled { label, edit } in edits {
-        let place = looked_in(&edit.path);
-        let unread = edit.create.is_none() && !edit.delete && !edit.path.exists();
+        let unread = (edit.create.is_none() && !edit.delete && !edit.path.exists())
+            .then(|| edit.path.clone());
         if let Err(mut error) = apply(edit, &mut documents, &mut deletions) {
             // Code 1: the file could not be read.
-            if unread && error.code == 1 && !error.message.contains("; looked in ") {
-                error.message += &place;
+            if let Some(path) = unread.filter(|_| error.code == 1) {
+                if !error.message.contains("; looked in ") {
+                    error.message += &place_of_missing(&path);
+                }
             }
             errors.push((label, error));
         }
@@ -2157,6 +2163,80 @@ pub fn looked_in(path: &Path) -> String {
         Ok(cwd) if path.is_relative() => format!("; looked in {}", cwd.display()),
         _ => String::new(),
     }
+}
+
+/// For a missing relative path: where the file is instead, as the ending of an error. The next
+/// call can then use it, without a search for the name. The caller is often in the wrong folder
+/// of the project, or remembers only a part of the path.
+pub fn elsewhere(path: &Path) -> Option<String> {
+    const SHOWN: usize = 3;
+    const LIMIT: Duration = Duration::from_millis(500);
+    let wanted = path.file_name()?;
+    if !path.is_relative() || path.to_string_lossy().contains(['*', '?', '[', '{']) {
+        return None;
+    }
+    // The same path from a folder above, within this repository.
+    let mut up = PathBuf::new();
+    let mut folder = std::env::current_dir().ok()?;
+    while !folder.join(".git").exists() && folder.pop() {
+        up.push("..");
+        if folder.join(path).exists() && folder.join(".git").exists() {
+            return Some(format!("; it is {}", display(&up.join(path))));
+        }
+    }
+    // Outside a repository the folder can be as large as a whole disk.
+    if !folder.join(".git").exists() {
+        return None;
+    }
+    let started = Instant::now();
+    let (found, late) = (Mutex::new(Vec::new()), AtomicBool::new(false));
+    // In parallel: one thread needs seconds for a large repository.
+    ignore::WalkBuilder::new(".")
+        .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .threads(8)
+        .build_parallel()
+        .run(|| {
+            Box::new(|entry| {
+                if started.elapsed() > LIMIT {
+                    late.store(true, Ordering::Relaxed);
+                    return ignore::WalkState::Quit;
+                }
+                if let Ok(entry) = entry {
+                    if entry.file_name() == wanted && entry.depth() > 0 {
+                        let place = entry.path().strip_prefix(".").unwrap_or(entry.path());
+                        found.lock().unwrap().push(place.to_path_buf());
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
+    if late.into_inner() {
+        return None;
+    }
+    let mut found = found.into_inner().unwrap();
+    // The places that share the most folders with the given path come first.
+    let shared = |place: &Path| {
+        let given = path.components().rev();
+        given
+            .zip(place.components().rev())
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    found.sort_by(|a, b| shared(b).cmp(&shared(a)).then_with(|| a.cmp(b)));
+    let best = shared(found.first()?);
+    found.retain(|place| shared(place) == best);
+    // Many files with a common name, such as `index.ts`, say nothing.
+    (found.len() <= SHOWN).then(|| {
+        let names: Vec<String> = found.iter().map(|place| display(place)).collect();
+        format!("; found {}", names.join(", "))
+    })
+}
+
+/// `looked_in` with the place where the file is instead.
+fn place_of_missing(path: &Path) -> String {
+    looked_in(path) + &elsewhere(path).unwrap_or_default()
 }
 
 fn apply(

@@ -26,7 +26,11 @@ impl Unread {
     fn new(path: &Path, rev: Option<&str>, error: crate::Error) -> Self {
         let shown = crate::files::display(path);
         let why = if rev.is_none() && !path.exists() {
-            "no such file".into()
+            // One line for each file, as `naming` puts them on one.
+            format!(
+                "no such file{}",
+                crate::files::elsewhere(path).unwrap_or_default()
+            )
         } else {
             let message = error.message.as_str();
             message
@@ -107,9 +111,29 @@ pub fn specs(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
             }
             continue;
         }
+        if let Some((path, ranges)) = split_ranges(arg) {
+            specs.extend(ranges.into_iter().map(|range| (path.clone(), Some(range))));
+            continue;
+        }
         specs.push(split_spec(arg));
     }
     specs
+}
+
+/// `FILE:A-B,C-D`: several ranges of one file.
+fn split_ranges(arg: &Path) -> Option<(PathBuf, Vec<String>)> {
+    if arg.exists() {
+        return None;
+    }
+    let (path, ranges) = arg.to_str()?.rsplit_once(':')?;
+    if path.is_empty() || !ranges.contains(',') {
+        return None;
+    }
+    let ranges: Option<Vec<String>> = ranges
+        .split(',')
+        .map(|range| bare_range(Path::new(range)))
+        .collect();
+    Some((PathBuf::from(path), ranges?))
 }
 
 /// Whether the argument is a file pattern, not the name of an existing file.
@@ -173,6 +197,7 @@ pub fn is_name(arg: &Path) -> bool {
         && !arg.to_string_lossy().contains(['/', '\\'])
         && bare_range(arg).is_none()
         && split_spec(arg).1.is_none()
+        && split_ranges(arg).is_none()
         && !outlined(&extension)
         && !matches!(
             extension.as_str(),

@@ -565,6 +565,10 @@ whole file content
   with " = read();"`.
 - Errors about a missing file or `--file` name it. For a relative path they end with
   `; looked in DIR`. `find` and `replace` do the same for a missing path.
+- Inside a Git repository, `read`, `find` and `edit` then also say where that file is:
+  `; it is ../docs/a.md` for the same path from a folder above, or `; found src/b/a.ts` for
+  up to 3 files of that name, the ones that share the most folders with the given path. The
+  search leaves out ignored files and gives up after half a second.
 - A new file gets LF, also if its `create` text has CRLF. Later edits of the same plan see
   it with LF, so their anchors match.
 - If only an extra `\r` before a line break keeps an anchor from matching, the error says so.
@@ -669,6 +673,11 @@ final line says so and names `--chars N`. `replace` previews use the same window
 `--max N` (N >= 1, not with `--count`) keeps the first N matches in path order (with
 `--files`, the first N files) and adds the line `(--max N: first N of TOTAL matches)`; the
 context after the last kept match stays, the context before the first dropped one goes.
+`-` as the only path searches the text from a pipe: `git status --short | bykit find '^ M' -`.
+Its lines have no file name above them, and `--count` prints only the number.
+`-v`/`--invert-match` shows the lines without a match. `-o`/`--only-matching` shows only the
+matched text, each match on its own line. Neither goes with `--enclosing`, and `-o` not with
+`-v`, `--files`, `--count` or context.
 `--enclosing` shows the declaration around a match where the language can be scanned.
 Long declarations keep the lines near the match and a command for the complete range.
 Files larger than 256 KiB use ordinary matches and context.
@@ -881,7 +890,7 @@ HEAD, or a range past the end of the file). An untracked file has `0 commits`. `
 ### `bykit read <path[:A-B]>... [--lines A:B | --symbol NAME | --at LINE | --outline]`
 - `FILE:A-B` or `FILE:A:B` is the same as `FILE --lines A:B`. Only the last one or two `:`
   parts are read as numbers, so `C:/src/a.rs:10-20` (or with backslashes) keeps its drive letter, and a path
-  that exists as written is never split. With `--lines`, `--symbol`, `--at`, `--around` or
+  that exists as written is never split. `FILE:A-B,C-D` prints several ranges. With `--lines`, `--symbol`, `--at`, `--around` or
   (for one file) `--outline`, it exits 2.
 - Several files: `bykit read a.ts:40-90 b.ts:10-30` prints one `==> PATH:A-B <==` section
   per file, separated by a blank line. A file without its own range uses `--lines`, else

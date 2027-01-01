@@ -1,5 +1,6 @@
 mod fast;
 mod js_spans;
+pub mod lines;
 mod shell_spans;
 
 use crate::{
@@ -299,9 +300,11 @@ impl WalkPlan {
                 Err(_) => {
                     let place = crate::files::looked_in(path);
                     let name = display(path);
-                    return Err(input(format!(
-                        "{name}: path does not exist{place}; verify the path with bykit find --files in the parent directory"
-                    )).with_reason("not_found"));
+                    let hint = crate::files::elsewhere(path).unwrap_or_else(|| {
+                        "; verify the path with bykit find --files in the parent directory".into()
+                    });
+                    return Err(input(format!("{name}: path does not exist{place}{hint}"))
+                        .with_reason("not_found"));
                 }
             }
         }
@@ -324,7 +327,9 @@ impl WalkPlan {
                 if name != "all" && !known.iter().any(|kind| kind.name() == name) {
                     // `-t rs`: an extension that some type has selects only that extension.
                     let glob = format!("*.{name}");
-                    let listed = known.iter().any(|kind| kind.globs().contains(&glob));
+                    // The type list does not know Astro's files.
+                    let listed =
+                        name == "astro" || known.iter().any(|kind| kind.globs().contains(&glob));
                     if !listed || type_builder.add(name, &glob).is_err() {
                         return Err(input(format!(
                             "unrecognized file type: {wanted}; -t takes a type or an extension, such as rust or tsx"

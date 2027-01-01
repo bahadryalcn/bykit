@@ -486,6 +486,9 @@ Only http:// to 127.0.0.1, localhost or [::1] (any other host exits 2), so no se
         /// Check every edit and print what would change, but write nothing
         #[arg(long, visible_alias = "dry-run")]
         check: bool,
+        /// `bykit replace` habit: edits are always written.
+        #[arg(long, hide = true, conflicts_with = "check")]
+        apply: bool,
     },
     /// Move or rename a file or directory
     #[command(
@@ -1085,7 +1088,7 @@ struct FindArgs {
     /// Regular expression (with -F: exact text); a|b finds either
     #[arg(required_unless_present_any = ["pattern_flag", "files"])]
     pattern: Option<String>,
-    /// Files, directories or globs (default: everything here)
+    /// Files, directories or globs (default: everything here); - reads a pipe
     paths: Vec<PathBuf>,
     /// Treat positional arguments as paths. Repeat to find lines with any of them, or with -c for totals per pattern
     #[arg(
@@ -1122,6 +1125,16 @@ struct FindArgs {
     /// Count matching lines per file, or per pattern with multiple -e options
     #[arg(short = 'c', long)]
     count: bool,
+    /// Show the lines without a match
+    #[arg(short = 'v', long = "invert-match", conflicts_with_all = ["enclosing", "only_matching"])]
+    invert: bool,
+    /// Show only the matched text, each match on its own line
+    #[arg(
+        short = 'o',
+        long,
+        conflicts_with_all = ["enclosing", "files", "count", "context", "after_context", "before_context"]
+    )]
+    only_matching: bool,
     /// Show at most N matches (with --files: N files), instead of piping into head
     #[arg(
         short = 'm',
@@ -1759,6 +1772,7 @@ fn run(
             show,
             no_show,
             check,
+            ..
         } => {
             let plan = if let Some(path) = file {
                 std::fs::read_to_string(path).map_err(|e| {
@@ -1870,6 +1884,8 @@ fn run(
             literal,
             files,
             count,
+            invert,
+            only_matching,
             chars,
             context,
             enclosing,
@@ -1939,7 +1955,18 @@ fn run(
                     no_ignore: *no_ignore,
                 },
             };
-            if pattern_flag.len() > 1 && *count {
+            if *invert || *only_matching || search::lines::from_stdin(&paths) {
+                let shown = search::lines::Shown {
+                    inverted: *invert,
+                    matches: *only_matching,
+                };
+                let query = search::Query {
+                    pattern,
+                    literal: *literal,
+                    ..query
+                };
+                search::lines::search(&query, pattern_flag, shown)
+            } else if pattern_flag.len() > 1 && *count {
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)
