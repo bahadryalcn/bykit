@@ -7,6 +7,84 @@ the check before GitHub, npm, Homebrew or registry publication. A failed
 comparison leaves a workflow artifact for diagnosis. Missing or invalid
 evidence stops publication even if no comparison can be produced.
 
+## v0.4.40
+
+This release accepts calls that agents made and that failed. In 2,500 replies of
+Claude on one PC, 6.6% came right after a failed command. `find PATTERN -` now
+searches the text from a pipe, `find` has `-v` and `-o`, `read FILE:A-B,C-D` prints
+several ranges, and an error about a missing file names the place where it is.
+With several patterns, `find -c -e A -e B` also shows the first line that each one
+found. In `page`, a page has focus, `--press` takes shortcuts and `--real-click` takes a point.
+The fast search and the code of the other measured commands did not change.
+
+It uses the **16-prompt check** again. Terra 6.1 at low effort ran eight tasks
+once with Bykit and once without, alternating which arm ran first. All 16
+answers were correct and no command failed. The control had no Bykit calls. The
+enabled arm made 15, at least one per task.
+
+| Eight tasks | Control | Bykit |
+| --- | ---: | ---: |
+| Total tokens including cache reads | 311,290 | 282,405 |
+| Uncached input plus output | 52,020 | 37,847 |
+| Wall time | 80.107 s | 76.470 s |
+| Tool calls | 12 | 11 |
+
+Total tokens came out 9.28% fewer, against 8.97% on 0.4.39. The gain comes from
+two tasks: trace used 16,292 fewer with one call less, and log 13,424 fewer
+because of a shorter result. The other six stayed within 483 tokens of the control.
+
+**The check ran three times,** because the build changed twice before the release.
+Every round counts:
+
+| Build | Control | Bykit | Change | Calls |
+| --- | ---: | ---: | ---: | ---: |
+| First | 311,712 | 283,969 | 8.90% fewer | 12 and 11 |
+| Second (`baeeb66`) | 311,487 | 297,681 | 4.43% fewer | 12 and 12 |
+| Released code (`e5552e8`) | 311,290 | 282,405 | 9.28% fewer | 12 and 11 |
+
+In the second round the count task took one call more with Bykit (+15,005). The model
+had split its two counts into two calls. The new example line does not prevent that,
+and one count task cannot show an effect of it, so the better figure of the last round
+is no proof of an improvement. One model and one run per task measure neither billing
+nor typical savings. The [numeric record](results/ai/0.4.40.quick.json) has every task
+of the last round.
+
+The replay of the failed calls is a better measure of the change. Of 27 paths that
+were not there, 9 now come with a place to look at. All calls that searched a pipe
+work.
+
+**One count changed.** The output of `run` ends with the path of its log. That path
+is as long as the name of the user, and the name of the file is random. Both are now
+counted with a fixed value, for the candidate and for every earlier release that runs
+beside it. The reports of 0.4.39 and before keep their numbers.
+
+**The machine preflight found one slowdown from this release:** reading the text of a
+page in a warm browser session on macOS. Bykit now brings the page to the front first,
+which is one more request to the browser. The median was 23.8 and 22.5 ms against
+19.3 and 16.6 ms for 0.4.38. In seven of eight runs against 0.4.36 to 0.4.39 it took
+about 5 ms longer. Reading the console there took 2 to 5 ms longer in the same runs.
+Linux and Windows did not show it.
+
+The preflight ran side by side with 0.4.32 to 0.4.39, call by call, at least twice for
+each case. 841 measurements over a limit between the reports did not come back
+there. Nine did or are inherited. The [nine exceptions](exceptions/v0.4.40.json) keep their
+original targets due at the next stable release:
+
+- The warm browser read above.
+- First page of a small `find`: 1.5 and 2.6 ms more wall time on macOS than 0.4.35,
+  and within 0.8 ms of 0.4.39. CPU time on Windows: 26.1 and 22.2 ms against 21.7 and
+  19.4 ms for 0.4.32, with the median wall time within 0.4 ms.
+- Peak memory of `json --set-each` on Linux, 0.5 MB above 0.4.35, and of `json --set`
+  on macOS, 0.3 MB above 0.4.32. About 0.1 MB of each came since 0.4.39.
+- CPU time on Windows of `read --symbol`, of `sql` and of `sql` without a query: 1 to
+  4 ms more than an earlier release. Windows counts CPU time in ticks of 15.6 ms.
+- CPU time of `read --outline` on Windows, 0.8 to 3.3 ms above 0.4.32. 0.4.39 deferred
+  this target too, and the profile that was due is still missing. The guard lets this
+  release defer it once more, and no other inherited one.
+
+The large `replace` ran on the reference PC again. The Windows report was made on
+a GitHub-hosted runner with Windows Server 2025, as for 0.4.39.
+
 ## v0.4.39
 
 This release changes one thing: when Claude Code reads files with `cat`, `sed`,

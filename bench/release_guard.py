@@ -56,6 +56,11 @@ QUICK = {
         "source": "474b9e935f280025270373e0d3cc279a7bb7f9e5",
         "failed": {},
     },
+    "v0.4.40": {
+        "previous": "v0.4.39",
+        "source": "e5552e873007341141008ef7884a2ce5de7a8c96",
+        "failed": {},
+    },
 }
 # The releases that may defer a target they inherited from the release before. The owner allowed any for
 # the first two. None: any target. Otherwise only the ones named here.
@@ -69,6 +74,9 @@ DEFER_AGAIN = {
     "v0.4.37": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
     "v0.4.38": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
     "v0.4.39": {("perf | run noisy test output digest (~150 KB, 3 failures)", "tokens")},
+    # Ticks of the Windows clock again; the profile with an instruction count is still due.
+    "v0.4.40": {("cli | windows | Usual tools | small | Understand a 976-line file (declarations: 37)"
+                 " | Declaration outline | bykit read --outline", "cpuMs")},
 }
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-preview\.([1-9]\d*))?")
 HIGHER_BETTER = {

@@ -48,21 +48,21 @@ This is not what you save in an AI session. Prompts, tool schemas, model replies
 
 <!--bench:readme-session-->
 
-In the Bykit 0.4.39 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
+In the Bykit 0.4.40 session check, Terra 6.1 at low effort ran eight short tasks once with Bykit and once without.
 
 | Eight tasks | Without Bykit | With Bykit |
 | --- | ---: | ---: |
-| Total tokens, cache reads included | 310,641 | 282,772 |
-| Uncached input plus output | 51,769 | 38,115 |
+| Total tokens, cache reads included | 311,290 | 282,405 |
+| Uncached input plus output | 52,020 | 37,847 |
 | Tool calls | 12 | 11 |
-| Wall time | 80.1 s | 74.8 s |
+| Wall time | 80.1 s | 76.5 s |
 | Correct answers | 8/8 | 8/8 |
 
-Total tokens came out 8.97% fewer with Bykit. The log task went from 43,179 to 29,453, because the summary of the log is short. The repair task used 14,947 fewer with one call less. The other six tasks differed by 213 tokens or less. The log task accounts for all of the uncached saving.
+Total tokens came out 9.28% fewer with Bykit. The log task went from 43,083 to 29,659, because the summary of the log is short. The trace task used 16,292 fewer with one call less. The other six tasks differed by 483 tokens or less. The log task accounts for 96% of the uncached saving.
 
-The same check on Bykit 0.4.38 came out 8.89% fewer, but there the trace task also took one call less with Bykit and the count task one more. One run per task varies that much, so neither figure predicts your sessions.
+The same check on Bykit 0.4.39 came out 8.97% fewer, but there the repair task took one call less with Bykit, not the trace task. Checks of two earlier builds of 0.4.40 came out 8.90% and 4.43% fewer; in the second the count task took one call more. One run per task varies that much, so neither figure predicts your sessions.
 
-[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.39.quick.json) · [How it was run](bench/release-guard.md#v0439)
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.40.quick.json) · [How it was run](bench/release-guard.md#v0440)
 
 <!--/bench-->
 
@@ -91,7 +91,7 @@ Bykit helps when the plain command would print far more than the agent needs: a 
 
 [![Windows token counts for search, package scripts, SQLite, diff stats and one patch. See the data table below.](assets/readme-benchmarks.svg)](https://bykit.bycoda.codes/benchmarks.html#by-command)
 
-For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.39<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
+For 1,600 matches in 800 files, Bykit <!--bench:version-->0.4.40<!--/bench--> used **<!--bench:search.bykit.tokens-->28,357<!--/bench--> tokens** and ripgrep used **<!--bench:search.other.tokens-->41,738<!--/bench-->**. Git used fewer tokens for one complete patch. Each row has its own scale.
 
 [All <!--bench:rows-->865<!--/bench--> rows](https://bykit.bycoda.codes/benchmarks.html#matrix) · [CLI vs MCP](https://bykit.bycoda.codes/benchmarks.html#mcp) · [Methodology](docs/benchmarks.md) · [Download JSON](site/assets/benchmark-data.json)
 
@@ -104,16 +104,16 @@ Each row compares the same workload on Windows Server 2025 x64, on a GitHub-host
 
 | Workload | Comparison tool | Bykit tokens | Other tokens | Bykit time | Other time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 43.40 ms | 49.47 ms |
-| Read the scripts in package.json | Node.js | 65 | 78 | 8.36 ms | 46.99 ms |
-| Read a method with line numbers | Python | 442 | 485 | 10.61 ms | 27.26 ms |
-| Read a method with --no-line-numbers | Python | 441 | 485 | 10.85 ms | 27.26 ms |
-| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 21.83 ms | 30.95 ms |
-| Count added and removed lines in 60 files | Git | 696 | 824 | 54.10 ms | 39.02 ms |
-| Read one unified patch | Git | 242 | 234 | 28.92 ms | 20.80 ms |
-| Replace text in 800 files with a report | Python in place | 21 | 66 | 5,334.77 ms | 348.51 ms |
-| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 5,334.77 ms | 5,116.31 ms |
-| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 6,445.99 ms | 348.51 ms |
+| Find 1,600 matches in 800 files | ripgrep | 28,357 | 41,738 | 55.75 ms | 65.43 ms |
+| Read the scripts in package.json | Node.js | 65 | 78 | 7.89 ms | 46.75 ms |
+| Read a method with line numbers | Python | 442 | 485 | 10.37 ms | 27.52 ms |
+| Read a method with --no-line-numbers | Python | 441 | 485 | 10.14 ms | 27.52 ms |
+| Count rows in each SQLite table | SQLite CLI | 23 | 46 | 23.10 ms | 34.89 ms |
+| Count added and removed lines in 60 files | Git | 696 | 824 | 68.92 ms | 48.01 ms |
+| Read one unified patch | Git | 242 | 234 | 32.74 ms | 23.59 ms |
+| Replace text in 800 files with a report | Python in place | 21 | 66 | 7,101.42 ms | 519.50 ms |
+| Replace text in 800 files with a report | Python temp + fsync | 21 | 93 | 7,101.42 ms | 8,018.44 ms |
+| Replace text in 800 files with --quiet | Python in place | 23 | 66 | 7,852.62 ms | 519.50 ms |
 
 <!--/bench-->
 
@@ -141,7 +141,7 @@ In [this Windows and macOS sample](site/assets/run-sample.json) (Bykit 0.4.30, 2
 
 [![Bykit groups three failures from 5,000 synthetic tests and saves the full log locally.](site/assets/test-log.svg)](https://bykit.bycoda.codes/)
 
-In this [synthetic Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.85%<!--/bench--> fewer tokens than the full log. It kept the three errors, test names, totals and exit code. This compares the output of two commands, not two AI sessions.
+In this [synthetic Windows example](bench/results/current/windows/log.json), the summary used <!--bench:log.reduction-->99.86%<!--/bench--> fewer tokens than the full log. It kept the three errors, test names, totals and exit code. This compares the output of two commands, not two AI sessions.
 
 </details>
 

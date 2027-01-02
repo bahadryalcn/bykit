@@ -14,7 +14,7 @@ const max = Math.max(...Object.values(trial.measurements).flatMap(({ raw, new: e
   <header class="bench-heading">
     <div>
       <h2 id="trials-title">Same prompt, with and without Bykit</h2>
-      <p>Windows 11 · Terra 6.1 · low effort · Bykit <!--bench:session.version-->0.4.39<!--/bench--> session check</p>
+      <p>Windows 11 · Terra 6.1 · low effort · Bykit <!--bench:session.version-->0.4.40<!--/bench--> session check</p>
     </div>
     <p>These totals cover whole AI sessions, unlike the command figures on this page. Eight short synthetic tasks, one run per condition. Both sides answered all eight correctly.</p>
   </header>
@@ -27,24 +27,24 @@ const max = Math.max(...Object.values(trial.measurements).flatMap(({ raw, new: e
       </thead>
       <tbody>
         <!--bench:session-rows-->
-        <tr><th scope="row">Find failed orders in a log</th><td>43,179<small>18,323 uncached + output</small></td><td>29,453<small>4,509 uncached + output</small></td><td>13,726 fewer</td></tr>
-        <tr><th scope="row">Trace a tax calculation</th><td>44,808<small>5,222 uncached + output</small></td><td>44,968<small>5,006 uncached + output</small></td><td>160 more</td></tr>
-        <tr><th scope="row">Fix tax code and run tests</th><td>61,257<small>5,656 uncached + output</small></td><td>46,310<small>5,912 uncached + output</small></td><td>14,947 fewer</td></tr>
-        <tr><th scope="row">Query a database</th><td>44,306<small>4,794 uncached + output</small></td><td>44,321<small>4,694 uncached + output</small></td><td>15 more</td></tr>
-        <tr><th scope="row">Read two pricing settings</th><td>29,160<small>4,348 uncached + output</small></td><td>29,287<small>4,404 uncached + output</small></td><td>127 more</td></tr>
-        <tr><th scope="row">Read three config files</th><td>29,215<small>4,388 uncached + output</small></td><td>29,428<small>4,499 uncached + output</small></td><td>213 more</td></tr>
-        <tr><th scope="row">Inspect one function</th><td>29,239<small>4,469 uncached + output</small></td><td>29,396<small>4,461 uncached + output</small></td><td>157 more</td></tr>
-        <tr><th scope="row">Count matches in the source tree</th><td>29,477<small>4,569 uncached + output</small></td><td>29,609<small>4,630 uncached + output</small></td><td>132 more</td></tr>
-        <tr><th scope="row">All eight tasks</th><td>310,641<small>51,769 uncached + output</small></td><td>282,772<small>38,115 uncached + output</small></td><td>27,869 fewer</td></tr>
+        <tr><th scope="row">Find failed orders in a log</th><td>43,083<small>18,275 uncached + output</small></td><td>29,659<small>4,636 uncached + output</small></td><td>13,424 fewer</td></tr>
+        <tr><th scope="row">Trace a tax calculation</th><td>61,078<small>5,564 uncached + output</small></td><td>44,786<small>4,862 uncached + output</small></td><td>16,292 fewer</td></tr>
+        <tr><th scope="row">Fix tax code and run tests</th><td>45,546<small>5,502 uncached + output</small></td><td>46,029<small>5,691 uncached + output</small></td><td>483 more</td></tr>
+        <tr><th scope="row">Query a database</th><td>44,416<small>4,849 uncached + output</small></td><td>44,159<small>4,599 uncached + output</small></td><td>257 fewer</td></tr>
+        <tr><th scope="row">Read two pricing settings</th><td>29,230<small>4,383 uncached + output</small></td><td>29,349<small>4,435 uncached + output</small></td><td>119 more</td></tr>
+        <tr><th scope="row">Read three config files</th><td>29,143<small>4,364 uncached + output</small></td><td>29,618<small>4,622 uncached + output</small></td><td>475 more</td></tr>
+        <tr><th scope="row">Inspect one function</th><td>29,445<small>4,578 uncached + output</small></td><td>29,280<small>4,376 uncached + output</small></td><td>165 fewer</td></tr>
+        <tr><th scope="row">Count matches in the source tree</th><td>29,349<small>4,505 uncached + output</small></td><td>29,525<small>4,626 uncached + output</small></td><td>176 more</td></tr>
+        <tr><th scope="row">All eight tasks</th><td>311,290<small>52,020 uncached + output</small></td><td>282,405<small>37,847 uncached + output</small></td><td>28,885 fewer</td></tr>
         <!--/bench-->
       </tbody>
     </table>
   </div>
   <div class="method">
-    <p>Tool calls: <!--bench:session.raw.tools-->12<!--/bench--> without Bykit, <!--bench:session.new.tools-->11<!--/bench--> with. Wall time: <!--bench:session.raw.time-->80.1 s<!--/bench--> without, <!--bench:session.new.time-->74.8 s<!--/bench--> with. The log task accounts for <!--bench:session.log-share-->all<!--/bench--> of the uncached saving. The repair task used <!--bench:session.repair.saved-->14,947<!--/bench--> fewer tokens with Bykit, with one call less. The other six tasks differed by <!--bench:session.rest.max-->213<!--/bench--> tokens or less. The PC was busy with other work, so the times say little.</p>
-    <p>The same check on Bykit <!--bench:session.previous.version-->0.4.38<!--/bench--> came out <!--bench:session.previous.total-change-->8.89% fewer<!--/bench-->, but there the trace task also took one call less with Bykit and the count task one more. One run per task varies that much.</p>
+    <p>Tool calls: <!--bench:session.raw.tools-->12<!--/bench--> without Bykit, <!--bench:session.new.tools-->11<!--/bench--> with. Wall time: <!--bench:session.raw.time-->80.1 s<!--/bench--> without, <!--bench:session.new.time-->76.5 s<!--/bench--> with. The log task accounts for <!--bench:session.log-share-->96%<!--/bench--> of the uncached saving. The trace task used <!--bench:session.trace.saved-->16,292<!--/bench--> fewer tokens with Bykit, with one call less. The other six tasks differed by <!--bench:session.rest.max-->483<!--/bench--> tokens or less. The PC was busy with other work, so the times say little.</p>
+    <p>The same check on Bykit <!--bench:session.previous.version-->0.4.39<!--/bench--> came out <!--bench:session.previous.total-change-->8.97% fewer<!--/bench-->, but there the repair task took one call less with Bykit, not the trace task. Checks of two earlier builds of 0.4.40 came out 8.90% and 4.43% fewer; in the second the count task took one call more. One run per task varies that much.</p>
     <p>One model, short tasks and one run each. This does not predict typical savings, speed or billing.</p>
-    <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/ai/0.4.39.quick.json">See the numeric record</a>
+    <a data-umami-event="github_click" href="https://github.com/bahadryalcn/bykit/blob/main/bench/results/ai/0.4.40.quick.json">See the numeric record</a>
   </div>
   <div class="method">
     <h3>Longer tasks on Claude</h3>

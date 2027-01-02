@@ -34,9 +34,9 @@ import contracts
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "site/assets/benchmark-data.json"
 RUN_SAMPLE = "site/assets/run-sample.json"
-SESSION = "bench/results/ai/0.4.39.quick.json"
+SESSION = "bench/results/ai/0.4.40.quick.json"
 # The same check on the release before. It shows how much one run per task varies.
-PREVIOUS_SESSION = "bench/results/ai/0.4.38.quick.json"
+PREVIOUS_SESSION = "bench/results/ai/0.4.39.quick.json"
 SESSION_MODEL = ("gpt-6.1-terra", "Terra 6.1")
 # Six longer tasks on Claude, written by ai_long.py --report --save.
 LONG_SESSION = "bench/results/ai/0.4.34.claude-long.json"
@@ -90,11 +90,11 @@ In the Bykit {session.version} session check, {session.model} at low effort ran 
 | Wall time | {session.raw.time} | {session.new.time} |
 | Correct answers | {session.raw.correct} | {session.new.correct} |
 
-Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new}, because the summary of the log is short. The repair task used {session.repair.saved} fewer with one call less. The other six tasks differed by {session.rest.max} tokens or less. The log task accounts for {session.log-share} of the uncached saving.
+Total tokens came out {session.total-change} with Bykit. The log task went from {session.log.raw} to {session.log.new}, because the summary of the log is short. The trace task used {session.trace.saved} fewer with one call less. The other six tasks differed by {session.rest.max} tokens or less. The log task accounts for {session.log-share} of the uncached saving.
 
-The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the trace task also took one call less with Bykit and the count task one more. One run per task varies that much, so neither figure predicts your sessions.
+The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the repair task took one call less with Bykit, not the trace task. Checks of two earlier builds of 0.4.40 came out 8.90% and 4.43% fewer; in the second the count task took one call more. One run per task varies that much, so neither figure predicts your sessions.
 
-[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.39.quick.json) · [How it was run](bench/release-guard.md#v0439)
+[All eight tasks](https://bykit.bycoda.codes/benchmarks.html#agent-trials) · [Numeric record](bench/results/ai/0.4.40.quick.json) · [How it was run](bench/release-guard.md#v0440)
 """
 README_LONG = """
 Claude ran a longer check on Bykit {long.version}: six tasks in a generated project with sixteen modules, at low effort. Each ran once with Bykit as `bykit setup --global` installs it and once without.
@@ -112,7 +112,7 @@ Bykit {version} printed {log.bykit.tokens} tokens including the command vs {log.
 
 Across all platforms, the median saving in command output was {matched.median} across {matched.count} verified pairs. It is not a session saving: prompts, tool schemas, model replies and cache reads are not counted. The command figures below have the same limit.
 
-Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and the log task accounts for {session.log-share} of that difference. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. With Bykit the repair task used {session.repair.saved} fewer tokens with one call less. The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the trace task also took one call less with Bykit and the count task one more. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
+Whole AI sessions, Bykit {session.version} session check: {session.model} at low effort ran eight short tasks once with Bykit and once without. Total tokens including cache reads were {session.raw.total} without and {session.new.total} with Bykit ({session.total-change}). Uncached input plus output was {session.raw.fresh} and {session.new.fresh}, and the log task accounts for {session.log-share} of that difference. Tool calls were {session.raw.tools} and {session.new.tools}, wall time {session.raw.time} and {session.new.time}, and both sides answered {session.new.correct} correctly. With Bykit the trace task used {session.trace.saved} fewer tokens with one call less. The same check on Bykit {session.previous.version} came out {session.previous.total-change}, but there the repair task took one call less with Bykit, not the trace task. Checks of two earlier builds of 0.4.40 came out 8.90% and 4.43% fewer; in the second the count task took one call more. One run per task varies that much, so neither figure is a prediction. General session-level savings are not yet demonstrated.
 
 Longer Claude sessions, Bykit {long.version}: six tasks in a generated project with sixteen modules ran once with Bykit and once without on each model at low effort. Total tokens with Bykit came out {long.haiku.change} on Haiku 5.5, {long.sonnet.change} on Sonnet 5.6 and {long.opus.change} on Opus 5.6. Both sides answered {long.correct} correctly. Single tasks ranged from {long.best} to {long.worst}. One run per task cannot prove a saving.
 
@@ -149,7 +149,7 @@ REQUIRED_MARKERS = {
                                                  "session.raw.tools", "session.new.tools",
                                                  "session.raw.time", "session.new.time",
                                                  "session.previous.version", "session.previous.total-change",
-                                                 "session.repair.saved", "session.rest.max",
+                                                 "session.trace.saved", "session.rest.max",
                                                  "long.version", "long-rows", "long.correct", "long.more",
                                                  "long.best", "long.worst"},
     "site/ui/src/pages/benchmarks.astro": {"version", "perf.rows", "perf.count", "matched.count", "matched.median",
@@ -275,14 +275,14 @@ def session_figures(record, previous):
     total, runs, delta = session_totals(record)
     before, before_runs, _ = session_totals(previous)
     saved = total["raw"]["fresh"] - total["new"]["fresh"]
-    rest = max(abs(v) for k, v in delta.items() if k not in ("log", "repair"))
+    rest = max(abs(v) for k, v in delta.items() if k not in ("log", "trace"))
     def calls(sessions):
         changes = {key: sessions[key, "new"]["tools"] - sessions[key, "raw"]["tools"] for key, _ in SESSION_TASKS}
         return {key: n for key, n in changes.items() if n}
 
     if not (delta["log"] < 0 and rest < 1000 and saved > 0
-            and calls(runs) == {"repair": -1} and delta["repair"] < 0
-            and calls(before_runs) == {"trace": -1, "repair": -1, "count": 1}
+            and calls(runs) == {"trace": -1} and delta["trace"] < 0
+            and calls(before_runs) == {"repair": -1}
             and not any(run["failedCommands"] for run in runs.values())
             and total["new"]["total"] < total["raw"]["total"]
             and before["new"]["total"] < before["raw"]["total"]):
@@ -300,7 +300,7 @@ def session_figures(record, previous):
         "session.rest.max": f"{rest:,}",
         "session.previous.version": previous["version"],
         "session.previous.total-change": change(before),
-        "session.repair.saved": f"{-delta['repair']:,}",
+        "session.trace.saved": f"{-delta['trace']:,}",
     }
     for arm in ("raw", "new"):
         values[f"session.{arm}.total"] = f"{total[arm]['total']:,}"
