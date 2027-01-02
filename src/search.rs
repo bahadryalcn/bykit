@@ -2115,8 +2115,6 @@ fn scan_files(
     if !listed {
         let started = Instant::now();
         let until = deadline.map(|limit| limit / 4);
-        let batch_clock = until.is_some_and(|u| u >= Duration::from_millis(100));
-        let walk_timed_out = AtomicBool::new(false);
         // What the walk spends on searching, the scan below no longer has.
         deadline = deadline.map(|limit| limit - limit / 4);
         let met = collect_walk_with_len(
@@ -2126,23 +2124,13 @@ fn scan_files(
             plan.search_workers(true),
             || {
                 let mut state = WorkerState::default();
-                let mut seen = 0u32;
-                let (search_file, include, skipped, walk_timed_out) =
-                    (&search_file, &include, &skipped, &walk_timed_out);
+                let (search_file, include, skipped) = (&search_file, &include, &skipped);
                 move |path: &Path, size_hint: Option<u64>| {
                     if !include(path) {
                         return Ok(None);
                     }
-                    if let Some(until) = until {
-                        if walk_timed_out.load(std::sync::atomic::Ordering::Relaxed) {
-                            return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
-                        }
-                        let check = !batch_clock || (seen & 31 == 0);
-                        seen = seen.wrapping_add(1);
-                        if check && started.elapsed() >= until {
-                            walk_timed_out.store(true, std::sync::atomic::Ordering::Relaxed);
-                            return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
-                        }
+                    if until.is_some_and(|until| started.elapsed() >= until) {
+                        return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
                     }
                     Ok(search_file(&mut state, skipped, path, size_hint)?.map(Met::Hit))
                 }
@@ -2814,11 +2802,7 @@ pub fn search_enclosing(query: &Query) -> Result<Body> {
 /// As `search`, but a name with few matches, one of them its declaration, comes with the
 /// declarations around the matches: an agent reads them in its next call anyway, and that
 /// call sends the whole conversation again. They never take more than a page of `budget`.
-#[allow(dead_code)]
-pub fn search_name(query: &Query, budget: usize) -> Result<Body> {
-    search_name_with_limit(query, budget, 0)
-}
-
+/// `single_limit` is the size below which the result is one page and needs no index.
 pub fn search_name_with_limit(query: &Query, budget: usize, single_limit: usize) -> Result<Body> {
     search_view_filtered(
         query,
