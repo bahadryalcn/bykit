@@ -25,6 +25,7 @@ use regex::Regex;
 use saphyr_parser::{Event, Parser, ScalarStyle};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     sync::LazyLock,
@@ -46,7 +47,7 @@ pub fn several_documents(text: &str) -> bool {
 /// reason the edit is refused.
 pub fn apply(text: &str, mutations: &[Mutation]) -> Result<String> {
     let mut draft = Draft {
-        text: text.to_owned(),
+        text: Cow::Borrowed(text),
         value: read(text)?,
         tree: None,
         batch: Batch::default(),
@@ -73,18 +74,21 @@ pub fn apply(text: &str, mutations: &[Mutation]) -> Result<String> {
     }
     draft.write()?;
     if draft.checked {
-        let after = read(&draft.text)
-            .map_err(|e| input(format!("the result would not parse: {}", e.message)))?;
-        if !same(&after, &draft.value) || !agree(&parse(&draft.text)?, &draft.value) {
+        let same_value = {
+            let after = read(&draft.text)
+                .map_err(|e| input(format!("the result would not parse: {}", e.message)))?;
+            same(&after, &draft.value)
+        };
+        if !same_value || !agree(&parse(&draft.text)?, &draft.value) {
             return Err(input("the result would not read back as the new value"));
         }
     }
-    Ok(draft.text)
+    Ok(draft.text.into_owned())
 }
 
 /// A document while its mutations are applied.
-struct Draft {
-    text: String,
+struct Draft<'a> {
+    text: Cow<'a, str>,
     /// The value with every mutation so far.
     value: Value,
     /// The tree of `text`.
@@ -95,12 +99,12 @@ struct Draft {
     checked: bool,
 }
 
-impl Draft {
+impl Draft<'_> {
     /// Puts the batch into `text`.
     fn write(&mut self) -> Result<()> {
         let batch = std::mem::take(&mut self.batch);
         if !batch.edits.is_empty() {
-            self.text = data::splice(&self.text, batch.edits)?;
+            self.text = Cow::Owned(data::splice(&self.text, batch.edits)?);
             self.tree = None;
         }
         Ok(())

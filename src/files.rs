@@ -365,6 +365,178 @@ fn normalize(raw: Cow<'_, str>) -> String {
     }
 }
 
+/// An existing file loaded for reading or editing without duplicating UTF-8 LF bytes into a
+/// separate `String`.
+pub struct Source {
+    bytes: Vec<u8>,
+    normalized: Option<String>,
+    mixed: Option<Endings>,
+    crlf: bool,
+    bom: bool,
+    utf16: Option<bool>,
+}
+
+impl Source {
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::from_bytes(path, read_bytes(path)?)
+    }
+
+    pub fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self> {
+        let DecodedText { raw, bom, utf16 } = decode_text(path, &bytes)?;
+        let crlf = raw.contains("\r\n");
+        let (normalized, mixed) = if raw.contains('\r') {
+            let text = raw.replace("\r\n", "\n");
+            let mixed = Endings::of(&raw, &text);
+            (Some(text), mixed)
+        } else {
+            match raw {
+                Cow::Borrowed(_) => (None, None),
+                Cow::Owned(text) => (Some(text), None),
+            }
+        };
+        Ok(Self {
+            bytes,
+            normalized,
+            mixed,
+            crlf,
+            bom,
+            utf16,
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        if let Some(text) = &self.normalized {
+            return text;
+        }
+        let utf8 = if self.bom {
+            &self.bytes[3..]
+        } else {
+            &self.bytes
+        };
+        std::str::from_utf8(utf8).expect("source bytes validated on load")
+    }
+
+    pub fn original_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn mixed(&self) -> bool {
+        self.mixed.is_some()
+    }
+
+    /// Whether encoding `self.text()` back into bytes reproduces `self.bytes` unchanged.
+    pub fn roundtrips_unchanged(&self) -> bool {
+        if self.mixed.is_some() {
+            return false;
+        }
+        if !self.crlf && self.utf16.is_none() {
+            return true;
+        }
+        let probe = Document {
+            text: self.text().to_owned(),
+            original: None,
+            original_text: OnceLock::new(),
+            crlf: self.crlf,
+            mixed: None,
+            bom: self.bom,
+            utf16: self.utf16,
+            existing: None,
+            cut: Vec::new(),
+        };
+        probe.write_bytes().as_ref() == self.bytes.as_slice()
+    }
+
+    pub fn into_patched(self, new_text: String) -> Patched {
+        if self.utf16.is_none()
+            && !self.bom
+            && !self.crlf
+            && self.mixed.is_none()
+            && !new_text.contains("\r\n")
+        {
+            return Patched::new(self.bytes, new_text.as_bytes());
+        }
+        let doc = Document {
+            text: new_text,
+            original: None,
+            original_text: OnceLock::new(),
+            crlf: self.crlf,
+            mixed: self.mixed,
+            bom: self.bom,
+            utf16: self.utf16,
+            existing: None,
+            cut: Vec::new(),
+        };
+        let out = doc.write_bytes();
+        Patched::new(self.bytes, &out)
+    }
+}
+
+/// Compact representation of an edited existing file: retains `original` once for
+/// concurrent-change verification and rollback, plus only the changed byte span.
+pub struct Patched {
+    original: Vec<u8>,
+    prefix: usize,
+    suffix: usize,
+    middle: Vec<u8>,
+}
+
+impl Patched {
+    pub fn new(original: Vec<u8>, output: &[u8]) -> Self {
+        let prefix = original
+            .iter()
+            .zip(output)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = original[prefix..]
+            .iter()
+            .rev()
+            .zip(output[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let middle = output[prefix..output.len() - suffix].to_vec();
+        Self {
+            original,
+            prefix,
+            suffix,
+            middle,
+        }
+    }
+
+    fn parts(&self) -> [&[u8]; 3] {
+        let tail_start = self.original.len() - self.suffix;
+        [
+            &self.original[..self.prefix],
+            &self.middle,
+            &self.original[tail_start..],
+        ]
+    }
+}
+
+fn write_slices(to: &mut impl Write, slices: &[&[u8]]) -> std::io::Result<()> {
+    let mut buf = [0u8; 16 * 1024];
+    let mut filled = 0;
+    for &(mut slice) in slices {
+        while !slice.is_empty() {
+            if filled == 0 && slice.len() >= buf.len() {
+                to.write_all(slice)?;
+                break;
+            }
+            let take = slice.len().min(buf.len() - filled);
+            buf[filled..filled + take].copy_from_slice(&slice[..take]);
+            filled += take;
+            slice = &slice[take..];
+            if filled == buf.len() {
+                to.write_all(&buf)?;
+                filled = 0;
+            }
+        }
+    }
+    if filled > 0 {
+        to.write_all(&buf[..filled])?;
+    }
+    Ok(())
+}
+
 impl Document {
     pub fn load(path: &Path) -> Result<Self> {
         Self::from_bytes(path, read_bytes(path)?)
@@ -614,14 +786,33 @@ fn stage(path: &Path, bytes: &[u8], flush: Flush, private: bool) -> Result<Named
         .map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))
 }
 
+fn stage_source(
+    path: &Path,
+    doc: &impl WriteSource,
+    flush: Flush,
+    private: bool,
+) -> Result<NamedTempFile> {
+    stage_beside_with(path, flush, private, |file| doc.write_output(file))
+        .map_err(|e| failed(format!("{}: cannot write: {e}", display(path))))
+}
+
 fn stage_beside(
     path: &Path,
     bytes: &[u8],
     flush: Flush,
     private: bool,
 ) -> std::io::Result<NamedTempFile> {
+    stage_beside_with(path, flush, private, |file| file.write_all(bytes))
+}
+
+fn stage_beside_with(
+    path: &Path,
+    flush: Flush,
+    private: bool,
+    write_content: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<NamedTempFile> {
     let mut temp = temporary(parent_folder(path), private)?;
-    temp.write_all(bytes)?;
+    write_content(temp.as_file_mut())?;
     // Windows refuses the attributes of a directory, which cannot be replaced anyway.
     if let Some(metadata) = fs::metadata(path).ok().filter(|found| found.is_file()) {
         temp.as_file().set_permissions(metadata.permissions())?;
@@ -1090,8 +1281,38 @@ fn exchange(_staged: &Path, _path: &Path) -> std::io::Result<()> {
 trait WriteSource: Sync {
     fn original(&self) -> Option<&[u8]>;
     fn output(&self) -> Cow<'_, [u8]>;
+    fn write_output(&self, to: &mut fs::File) -> std::io::Result<()> {
+        to.write_all(&self.output())
+    }
+    fn matches_output(&self, bytes: &[u8]) -> bool {
+        bytes == self.output().as_ref()
+    }
     fn new_file(&self) -> Option<&Document> {
         None
+    }
+}
+
+impl WriteSource for Patched {
+    fn original(&self) -> Option<&[u8]> {
+        Some(&self.original)
+    }
+    fn output(&self) -> Cow<'_, [u8]> {
+        let [a, b, c] = self.parts();
+        let mut out = Vec::with_capacity(a.len() + b.len() + c.len());
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+        out.extend_from_slice(c);
+        Cow::Owned(out)
+    }
+    fn write_output(&self, to: &mut fs::File) -> std::io::Result<()> {
+        write_slices(to, &self.parts())
+    }
+    fn matches_output(&self, bytes: &[u8]) -> bool {
+        let [a, b, c] = self.parts();
+        bytes.len() == a.len() + b.len() + c.len()
+            && bytes.starts_with(a)
+            && bytes[a.len()..a.len() + b.len()] == *b
+            && bytes.ends_with(c)
     }
 }
 
@@ -1224,6 +1445,11 @@ fn small_literal(doc: &Replacement<'_>) -> bool {
     };
     let growth = insert.len().saturating_sub(finder.needle().len());
     original.len().saturating_add(growth.saturating_mul(*count)) <= LIMIT
+}
+
+/// Writes all patched existing files or none.
+pub fn commit_patched(documents: &BTreeMap<PathBuf, Patched>) -> Result<()> {
+    write(documents, &Folders::new())
 }
 
 /// Writes all documents or none. A document without an original is a new file: it never
@@ -1435,7 +1661,7 @@ impl Undo {
     fn run(self, path: &Path, doc: &impl WriteSource) -> std::io::Result<()> {
         match self {
             Self::Restore(backup) => {
-                if !fs::read(path).is_ok_and(|now| now == doc.output().as_ref()) {
+                if !fs::read(path).is_ok_and(|now| doc.matches_output(&now)) {
                     // A newer change by someone else stays, and so does the old text.
                     return Err(keep(backup, "changed since, not restored"));
                 }
@@ -1449,8 +1675,8 @@ impl Undo {
                 persist_existing(backup, path).map_err(|e| keep(e.path, &e.error.to_string()))
             }
             Self::Remove(file, id) => {
-                let ours = is_file(path, id)
-                    && fs::read(path).is_ok_and(|now| now == doc.output().as_ref());
+                let ours =
+                    is_file(path, id) && fs::read(path).is_ok_and(|now| doc.matches_output(&now));
                 // Windows may keep an open file's name until it is closed, and then the
                 // directory would not be empty.
                 drop(file);
@@ -1530,7 +1756,12 @@ const EXCHANGES: bool = cfg!(any(target_os = "linux", target_vendor = "apple"));
 // the file. Create replacements and rollback copies with their final attributes
 // instead, leaving only the checked move in the serial part of the commit.
 #[cfg(windows)]
-fn stage_windows(path: &Path, original: &[u8], bytes: &[u8], batch: &Batch) -> Result<Staged> {
+fn stage_windows(
+    path: &Path,
+    original: &[u8],
+    doc: &impl WriteSource,
+    batch: &Batch,
+) -> Result<Staged> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_SYSTEM,
@@ -1548,24 +1779,30 @@ fn stage_windows(path: &Path, original: &[u8], bytes: &[u8], batch: &Batch) -> R
     // the scratch files. Windows still refuses to replace a read-only target.
     let attrs = meta.file_attributes()
         & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
-    let prepare = |content: &[u8], sync: bool| -> std::io::Result<TempPath> {
-        let mut file = tempfile::Builder::new().make_in(parent_folder(path), |name| {
+    let make_temp = || {
+        tempfile::Builder::new().make_in(parent_folder(path), |name| {
             fs::OpenOptions::new()
                 .create_new(true)
                 .read(true)
                 .write(true)
                 .attributes(attrs)
                 .open(name)
-        })?;
-        file.write_all(content)?;
-        if sync {
-            batch.write_out_windows(file.as_file(), file.path(), path)?;
-        }
-        Ok(file.into_temp_path())
+        })
     };
     let error = |e| failed(format!("{}: cannot write: {e}", display(path)));
-    let backup = prepare(original, false).map_err(error)?;
-    let temp = prepare(bytes, true).map_err(error)?;
+    let backup = make_temp()
+        .and_then(|mut file| {
+            file.write_all(original)?;
+            Ok(file.into_temp_path())
+        })
+        .map_err(error)?;
+    let temp = make_temp()
+        .and_then(|mut file| {
+            doc.write_output(file.as_file_mut())?;
+            batch.write_out_windows(file.as_file(), file.path(), path)?;
+            Ok(file.into_temp_path())
+        })
+        .map_err(error)?;
     Ok(Staged::Replace(temp, Some(backup)))
 }
 
@@ -1630,11 +1867,7 @@ impl Staged {
         let flush = batch.each;
         #[cfg(windows)]
         if let Some(original) = doc.original() {
-            return Ok((
-                path,
-                doc,
-                stage_windows(path, original, &doc.output(), batch)?,
-            ));
+            return Ok((path, doc, stage_windows(path, original, doc, batch)?));
         }
         let unchanged = match doc.original() {
             Some(original) => fs::File::open(path).is_ok_and(|f| matches_original(f, original)),
@@ -1646,7 +1879,6 @@ impl Staged {
                 display(path)
             )));
         }
-        let bytes = doc.output();
         let staged = match doc.original() {
             Some(original) => {
                 // A backup is only read back if a rename in this run fails, so it is synced
@@ -1657,12 +1889,12 @@ impl Staged {
                     Some(stage(path, original, Flush::None, true)?.into_temp_path())
                 };
                 // The text of an existing file can be private, also if that file is gone by now.
-                let temp = stage(path, &bytes, flush, true)?;
+                let temp = stage_source(path, doc, flush, true)?;
                 Self::Replace(temp.into_temp_path(), backup)
             }
             None => {
                 let private = fs::symlink_metadata(path).is_ok();
-                Self::New(stage(path, &bytes, flush, private)?)
+                Self::New(stage_source(path, doc, flush, private)?)
             }
         };
         Ok((path, doc, staged))
@@ -1712,8 +1944,14 @@ impl Staged {
     }
 }
 
+/// Minimum cleanup items before spawning worker threads to unlink temporary files.
+const PARALLEL_DROP_MIN: usize = 32;
+/// Stack size for file-staging worker threads, which only open and write temp files.
+const WRITER_STACK_BYTES: usize = 256 * 1024;
+
 fn write(documents: &BTreeMap<PathBuf, impl WriteSource>, folders: &Folders) -> Result<()> {
-    write_with_threads(documents, folders, parallelism(WRITERS))
+    let threads = parallelism(WRITERS).min(documents.len().div_ceil(4).max(1));
+    write_with_threads(documents, folders, threads)
 }
 
 fn write_with_threads(
@@ -1726,9 +1964,12 @@ fn write_with_threads(
     // the staged temporaries removes them all. Each output is on the disk before its rename
     // so a crash never leaves a short file under the real name.
     let batch = Batch::new(documents);
-    let staged = parallel_map(threads, documents.iter().collect(), |document| {
-        Staged::new(document, &batch)
-    })
+    let staged = parallel_map_with_stack(
+        threads,
+        Some(WRITER_STACK_BYTES),
+        documents.iter().collect(),
+        |document| Staged::new(document, &batch),
+    )
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
     let temps = staged
@@ -1751,10 +1992,24 @@ fn write_with_threads(
         }
     }
     // removing a few hundred staged files is slow on Windows, so spread it out
-    in_parallel_up_to(WRITERS, pending.collect(), drop);
+    let rest: Vec<_> = pending.collect();
+    if rest.len() >= PARALLEL_DROP_MIN {
+        parallel_map_with_stack(parallelism(WRITERS), Some(WRITER_STACK_BYTES), rest, drop);
+    } else {
+        drop(rest);
+    }
     let Some((path, error)) = failure else {
         // This removes the old texts.
-        in_parallel_up_to(WRITERS, written, drop);
+        if written.len() >= PARALLEL_DROP_MIN {
+            parallel_map_with_stack(
+                parallelism(WRITERS),
+                Some(WRITER_STACK_BYTES),
+                written,
+                drop,
+            );
+        } else {
+            drop(written);
+        }
         return Ok(());
     };
     let mut rollback_errors = Vec::new();
@@ -1811,30 +2066,46 @@ fn parallel_map<I: Send, T: Send>(
     items: Vec<I>,
     work: impl Fn(I) -> T + Sync,
 ) -> Vec<T> {
+    parallel_map_with_stack(threads, None, items, work)
+}
+
+fn parallel_map_with_stack<I: Send, T: Send>(
+    threads: usize,
+    stack_size: Option<usize>,
+    items: Vec<I>,
+    work: impl Fn(I) -> T + Sync,
+) -> Vec<T> {
     let threads = threads.min(items.len());
     if threads <= 1 {
         return items.into_iter().map(work).collect();
     }
     let queue = Mutex::new(items.into_iter().enumerate());
+    let drain = || {
+        let mut done = Vec::new();
+        loop {
+            let next = queue.lock().unwrap().next();
+            let Some((index, item)) = next else {
+                break done;
+            };
+            done.push((index, work(item)));
+        }
+    };
     let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let next = queue.lock().unwrap().next();
-                        let Some((index, item)) = next else {
-                            break done;
-                        };
-                        done.push((index, work(item)));
-                    }
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect()
+        let mut handles = Vec::with_capacity(threads - 1);
+        for _ in 1..threads {
+            let mut builder = std::thread::Builder::new();
+            if let Some(size) = stack_size {
+                builder = builder.stack_size(size);
+            }
+            if let Ok(handle) = builder.spawn_scoped(scope, drain) {
+                handles.push(handle);
+            }
+        }
+        let mut results = drain();
+        for handle in handles {
+            results.extend(handle.join().unwrap());
+        }
+        results
     });
     results.sort_unstable_by_key(|r| r.0);
     results.into_iter().map(|r| r.1).collect()
@@ -4024,5 +4295,116 @@ Writeback: 0 kB
             assert_eq!(text, format!("old {name}\n"), "{name}");
         }
         assert_eq!(names(dir.path()), names_in);
+    }
+
+    #[test]
+    fn patched_preserves_encodings_chunk_boundaries_and_concurrent_checks() {
+        for (orig, out) in [
+            (&b""[..], &b"abc"[..]),
+            (&b"abc"[..], &b""[..]),
+            (&b"aa"[..], &b"aaa"[..]),
+            (&b"aaa"[..], &b"aa"[..]),
+            (&b"ababa"[..], &b"aba"[..]),
+            (&b"aba"[..], &b"ababa"[..]),
+        ] {
+            let p = Patched::new(orig.to_vec(), out);
+            assert_eq!(p.output().as_ref(), out);
+            assert!(p.matches_output(out));
+            let mut wrong = out.to_vec();
+            wrong.push(b'!');
+            assert!(!p.matches_output(&wrong));
+        }
+
+        // Cross the 16 KiB write_slices stack buffer boundary in prefix, middle, and suffix.
+        let mut big_orig = vec![b'x'; 20_000];
+        big_orig[16_383] = b'0';
+        let mut big_out = big_orig.clone();
+        big_out.splice(16_383..16_384, *b"12345");
+        let dir = tempfile::tempdir().unwrap();
+        let big_path = dir.path().join("big.bin");
+        fs::write(&big_path, &big_orig).unwrap();
+        let patched = Patched::new(big_orig.clone(), &big_out);
+        commit_patched(&BTreeMap::from([(big_path.clone(), patched)])).unwrap();
+        assert_eq!(fs::read(&big_path).unwrap(), big_out);
+
+        // Encoding preservation across LF, CRLF, UTF-8 BOM, UTF-16 LE and UTF-16 BE.
+        let encodings: [(&str, Vec<u8>, Vec<u8>); 5] = [
+            (
+                "lf.json",
+                b"{\n  \"a\": 1\n}\n".to_vec(),
+                b"{\n  \"a\": 2\n}\n".to_vec(),
+            ),
+            (
+                "crlf.json",
+                b"{\r\n  \"a\": 1\r\n}\r\n".to_vec(),
+                b"{\r\n  \"a\": 2\r\n}\r\n".to_vec(),
+            ),
+            (
+                "bom.json",
+                b"\xef\xbb\xbf{\n  \"a\": 1\n}\n".to_vec(),
+                b"\xef\xbb\xbf{\n  \"a\": 2\n}\n".to_vec(),
+            ),
+            (
+                "utf16le.json",
+                [0xff, 0xfe]
+                    .into_iter()
+                    .chain(
+                        "{\r\n  \"a\": 1\r\n}\r\n"
+                            .encode_utf16()
+                            .flat_map(u16::to_le_bytes),
+                    )
+                    .collect(),
+                [0xff, 0xfe]
+                    .into_iter()
+                    .chain(
+                        "{\r\n  \"a\": 2\r\n}\r\n"
+                            .encode_utf16()
+                            .flat_map(u16::to_le_bytes),
+                    )
+                    .collect(),
+            ),
+            (
+                "utf16be.json",
+                [0xfe, 0xff]
+                    .into_iter()
+                    .chain(
+                        "{\n  \"a\": 1\n}\n"
+                            .encode_utf16()
+                            .flat_map(u16::to_be_bytes),
+                    )
+                    .collect(),
+                [0xfe, 0xff]
+                    .into_iter()
+                    .chain(
+                        "{\n  \"a\": 2\n}\n"
+                            .encode_utf16()
+                            .flat_map(u16::to_be_bytes),
+                    )
+                    .collect(),
+            ),
+        ];
+        for (name, before, expected) in encodings {
+            let path = dir.path().join(name);
+            fs::write(&path, &before).unwrap();
+            let source = Source::load(&path).unwrap();
+            assert_eq!(source.text(), "{\n  \"a\": 1\n}\n", "{name}");
+            let patched = source.into_patched("{\n  \"a\": 2\n}\n".to_owned());
+            commit_patched(&BTreeMap::from([(path.clone(), patched)])).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), expected, "{name}");
+        }
+
+        // Concurrent modification between load and commit_patched is rejected.
+        let race_path = dir.path().join("race.json");
+        fs::write(&race_path, b"{\"a\": 1}\n").unwrap();
+        let source = Source::load(&race_path).unwrap();
+        fs::write(&race_path, b"{\"a\": 9}\n").unwrap();
+        let patched = source.into_patched("{\"a\": 2}\n".to_owned());
+        let err = commit_patched(&BTreeMap::from([(race_path.clone(), patched)])).unwrap_err();
+        assert!(
+            err.message.contains("changed during validation"),
+            "{}",
+            err.message
+        );
+        assert_eq!(fs::read(&race_path).unwrap(), b"{\"a\": 9}\n");
     }
 }

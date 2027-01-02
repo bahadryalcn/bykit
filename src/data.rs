@@ -1,6 +1,6 @@
 use crate::{
     data_json, data_toml, data_yaml,
-    files::{commit, Document},
+    files::{commit_patched, Document, Patched, Source},
     input,
     paging::Body,
     search::plural,
@@ -9,6 +9,7 @@ use crate::{
 
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
     ops::Range,
@@ -401,18 +402,23 @@ fn assignments(value: &Value, set: &[String]) -> Result<Vec<Mutation>> {
     let mut mutations: Vec<Mutation> = Vec::new();
     for item in set {
         let before = mutations.len();
-        if let Ok(Value::Object(entries)) = data_json::parse(item) {
-            for (key, value) in entries {
-                mutations.push((vec![Part::Key(key)], Some(value)));
+        if item.trim_start().starts_with('{') {
+            if let Ok(Value::Object(entries)) = data_json::parse(item) {
+                for (key, value) in entries {
+                    mutations.push((vec![Part::Key(key)], Some(value)));
+                }
+                dollar_key |= mutations[before..]
+                    .iter()
+                    .any(|(path, _)| matches!(path.first(), Some(Part::Key(key)) if key == "$"));
+                continue;
             }
-        } else {
-            let (path, text) = split_assignment(item)
-                .ok_or_else(|| input("--set expects path=value or a JSON object"))?;
-            mutations.push((
-                path_in(value, path, PathUse::Edit { dollar_key })?,
-                Some(data_json::parse(text).unwrap_or_else(|_| Value::String(text.into()))),
-            ));
         }
+        let (path, text) = split_assignment(item)
+            .ok_or_else(|| input("--set expects path=value or a JSON object"))?;
+        mutations.push((
+            path_in(value, path, PathUse::Edit { dollar_key })?,
+            Some(data_json::parse(text).unwrap_or_else(|_| Value::String(text.into()))),
+        ));
         dollar_key |= mutations[before..]
             .iter()
             .any(|(path, _)| matches!(path.first(), Some(Part::Key(key)) if key == "$"));
@@ -429,13 +435,15 @@ type Expectation = (Vec<Part>, Value, Option<String>);
 fn expectations(value: &Value, expect: &[String]) -> Result<Vec<Expectation>> {
     let mut wanted = Vec::new();
     for item in expect {
-        if let Ok(Value::Object(entries)) = data_json::parse(item) {
-            wanted.extend(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (vec![Part::Key(key)], value, None)),
-            );
-            continue;
+        if item.trim_start().starts_with('{') {
+            if let Ok(Value::Object(entries)) = data_json::parse(item) {
+                wanted.extend(
+                    entries
+                        .into_iter()
+                        .map(|(key, value)| (vec![Part::Key(key)], value, None)),
+                );
+                continue;
+            }
         }
         let (path, text) = split_assignment(item)
             .ok_or_else(|| input("--expect expects path=value or a JSON object"))?;
@@ -638,11 +646,11 @@ fn parse_diagnostic(
     })
 }
 
-fn load(path: &Path) -> Result<(Document, Value, Format)> {
-    let document = Document::load(path)?;
+fn load_value(path: &Path) -> Result<(Value, Format)> {
+    let source = Source::load(path)?;
     let format = Format::of(path);
-    let value = format.parse(&document.text)?;
-    Ok((document, value, format))
+    let value = format.parse(source.text())?;
+    Ok((value, format))
 }
 
 /// Validate the supplied data files with the same parsers as normal reads.
@@ -681,28 +689,62 @@ fn target(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `load` for a write; `name` is the file's name in errors. Unlike `load`, it says in the
-/// usual refusal that a YAML file holds several documents. With `only`, the value of a JSON
-/// object may lack root keys that are not named there: a large file is then read much faster.
-fn load_for_edit(
+/// `load` for a write; `name` is the file's name in errors. Unlike `load_value`, it says in
+/// the usual refusal that a YAML file holds several documents. With `only`, the value of a
+/// JSON object may lack root keys that are not named there: a large file is then read much
+/// faster and without building a full `Value` tree.
+fn load_source_for_edit(
     path: &Path,
     name: &str,
     only: Option<&[&str]>,
-) -> Result<(Document, Value, Format)> {
-    let document = Document::load(path)?;
+) -> Result<(Source, Value, Format, Option<data_json::Tree>)> {
+    let source = Source::load(path)?;
     let format = Format::of(path);
     if let (Format::Json, Some(only)) = (format, only) {
-        if let Some(value) = data_json::members(&document.text, only) {
-            return Ok((document, value, format));
+        if let Some((value, tree)) = data_json::members_with_tree(source.text(), only) {
+            return Ok((source, value, format, Some(tree)));
         }
     }
-    match format.parse(&document.text) {
-        Ok(value) => Ok((document, value, format)),
-        Err(_) if format == Format::Yaml && data_yaml::several_documents(&document.text) => {
+    match format.parse(source.text()) {
+        Ok(value) => Ok((source, value, format, None)),
+        Err(_) if format == Format::Yaml && data_yaml::several_documents(source.text()) => {
             Err(refusal(name, data_yaml::SEVERAL_DOCUMENTS))
         }
         Err(error) => Err(error),
     }
+}
+
+/// Candidate root keys that `--set` or `--expect` arguments can inspect on a JSON object.
+/// Returns `None` if any argument could inspect or select the root object itself or an index.
+fn candidate_root_keys(set: &[String], expect: &[String]) -> Option<Vec<String>> {
+    let mut names = vec!["$".to_owned()];
+    for item in set.iter().chain(expect) {
+        if item.trim_start().starts_with('{') {
+            let Ok(Value::Object(entries)) = data_json::parse(item) else {
+                return None;
+            };
+            names.extend(entries.into_iter().map(|(key, _)| key));
+            continue;
+        }
+        let (path, _) = split_assignment(item)?;
+        if path.is_empty() {
+            return None;
+        }
+        names.push(path.to_owned());
+        for dollar in [false, true] {
+            for quoted in [false, true] {
+                if let Ok(parsed) = parts(path, dollar, quoted) {
+                    let Some(Part::Key(first)) = parsed.first() else {
+                        return None;
+                    };
+                    names.push(first.clone());
+                }
+            }
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    Some(names)
 }
 
 fn refusal(name: &str, why: &str) -> Error {
@@ -777,7 +819,13 @@ pub fn cut_lines(text: &str, mut ranges: Vec<Range<usize>>) -> Vec<Edit> {
 pub fn splice(text: &str, mut edits: Vec<Edit>) -> Result<String> {
     let unclear = || input("the position of the edit is unclear");
     edits.sort_by_key(|(range, _)| range.start);
-    let (mut result, mut at) = (String::with_capacity(text.len() + 64), 0);
+    let capacity = edits
+        .iter()
+        .try_fold(text.len(), |len, (range, new)| {
+            len.checked_sub(range.len())?.checked_add(new.len())
+        })
+        .unwrap_or(text.len());
+    let (mut result, mut at) = (String::with_capacity(capacity), 0);
     // Each untouched part of `text` and where it must be in `result`.
     let mut kept = Vec::new();
     for (range, new) in &edits {
@@ -832,8 +880,8 @@ pub fn has(target: &Path, wanted: &[String]) -> Result<String> {
     let mut lines = Vec::new();
     let mut loaded = Vec::new();
     for file in &files {
-        match load(file) {
-            Ok((_, value, _)) => loaded.push((name(file), Some(value))),
+        match load_value(file) {
+            Ok((value, _)) => loaded.push((name(file), Some(value))),
             Err(error) => {
                 // An unreadable file (for example one left with merge markers) holds nothing.
                 lines.push(format!("{}: unreadable: {}", name(file), error.message));
@@ -960,80 +1008,122 @@ pub fn mutate(value: &mut Value, path: &[Part], replacement: Option<Value>) -> R
     Ok(())
 }
 
-/// Applies every mutation to `value` and `document`: JSON, YAML and TOML change only the
+/// Applies every mutation to `value` and `source`: JSON, YAML and TOML change only the
 /// edited text, JSONC is rendered again in the file's own style (indent and trailing
-/// newline). Returns a summary such as "1 added, 2 replaced", whether the file needs
-/// writing, and one line for each change (see `changed`). `name` is the file's name in errors.
-fn apply(
-    document: &mut Document,
-    value: &mut Value,
+/// newline). Drops `value` before running the format-preserving text editor so two full
+/// representations never stay alive unnecessarily.
+struct Applied {
+    changes: String,
+    edited_text: Option<String>,
+    lines: Vec<String>,
+    line_count: usize,
+}
+
+fn apply_source(
+    source: &Source,
+    mut value: Value,
+    old_tree: Option<data_json::Tree>,
     mutations: &[Mutation],
     format: Format,
     name: &str,
-) -> Result<(String, bool, Vec<String>)> {
+    show_changes: bool,
+) -> Result<Applied> {
     let editor = format.editor();
     let (mut added, mut replaced, mut deleted) = (0, 0, 0);
     let mut lines = Vec::new();
+    let mut line_count = 0;
     let mutations = &format.values(mutations);
     for (path, replacement) in mutations {
-        let old = get(value, path).ok().cloned();
+        let old = get(&value, path).ok().cloned();
         match (replacement, old.is_some()) {
             (None, _) => deleted += 1,
             (Some(_), true) => replaced += 1,
             (Some(_), false) => added += 1,
         }
-        lines.push(changed(path, old.as_ref(), replacement.as_ref()));
-        mutate(value, path, replacement.clone())?;
+        if show_changes {
+            if lines.len() < CHANGES_SHOWN {
+                lines.push(changed(path, old.as_ref(), replacement.as_ref()));
+            }
+            line_count += 1;
+        }
+        mutate(&mut value, path, replacement.clone())?;
     }
-    let changes = [
-        (added, "added"),
-        (replaced, "replaced"),
-        (deleted, "deleted"),
-    ]
-    .iter()
-    .filter(|(count, _)| *count > 0)
-    .map(|(count, what)| format!("{count} {what}"))
-    .collect::<Vec<_>>()
-    .join(", ");
+    let changes = if show_changes {
+        [
+            (added, "added"),
+            (replaced, "replaced"),
+            (deleted, "deleted"),
+        ]
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+    } else {
+        String::new()
+    };
+    let before = source.text();
     if let Some(edit) = editor {
-        let text = edit(&document.text, mutations).map_err(|e| refusal(name, &e.message))?;
-        if text == document.text {
-            return Ok((changes, false, lines));
+        drop(value);
+        let text = match format {
+            Format::Json => data_json::apply_with_tree(before, old_tree, mutations),
+            _ => edit(before, mutations),
+        }
+        .map_err(|e| refusal(name, &e.message))?;
+        if text == before {
+            return Ok(Applied {
+                changes,
+                edited_text: None,
+                lines,
+                line_count,
+            });
         }
         if format == Format::Json {
-            document.text = text;
-            return Ok((changes, true, lines));
+            return Ok(Applied {
+                changes,
+                edited_text: Some(text),
+                lines,
+                line_count,
+            });
         }
-        if document.text.contains('\r') || text.contains('\r') {
+        if before.contains('\r') || text.contains('\r') {
             return Err(refusal(
                 name,
                 "it has a bare CR, which not every reader takes as a line break",
             ));
         }
-        // `Document` finds the endings of a text that is set directly by comparing lines,
-        // which can mix up equal ones.
-        if document.mixed() || document.original.as_ref() != Some(&document.bytes()) {
+        if source.mixed() || !source.roundtrips_unchanged() {
             return Err(refusal(
                 name,
                 "it mixes CRLF and LF line endings, so other lines would change",
             ));
         }
-        document.text = text;
-        return Ok((changes, true, lines));
+        return Ok(Applied {
+            changes,
+            edited_text: Some(text),
+            lines,
+            line_count,
+        });
     }
-    let indent = document.text.lines().find_map(|line| {
+    let indent = before.lines().find_map(|line| {
         let whitespace: String = line
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
             .collect();
         (!whitespace.is_empty()).then_some(whitespace)
     });
-    let newline = document.text.ends_with('\n');
-    document.text = data_json::render(value, indent.as_deref());
+    let newline = before.ends_with('\n');
+    let mut rendered = data_json::render(&value, indent.as_deref());
+    drop(value);
     if newline {
-        document.text.push('\n');
+        rendered.push('\n');
     }
-    Ok((changes, true, lines))
+    Ok(Applied {
+        changes,
+        edited_text: Some(rendered),
+        lines,
+        line_count,
+    })
 }
 
 /// Values in a change line are cut after this many characters.
@@ -1063,16 +1153,16 @@ fn changed(path: &[Part], old: Option<&Value>, new: Option<&Value>) -> String {
 
 /// The change lines below a summary, indented, at most `CHANGES_SHOWN` of them; `read`
 /// is the command that shows the rest.
-fn change_lines(lines: &[String], read: &str) -> String {
+fn change_lines(lines: &[String], total: usize, read: &str) -> String {
     let mut text: String = lines
         .iter()
         .take(CHANGES_SHOWN)
         .map(|line| format!("\n  {line}"))
         .collect();
-    if lines.len() > CHANGES_SHOWN {
+    if total > CHANGES_SHOWN {
         text.push_str(&format!(
             "\n  and {} more (read them with {read})",
-            lines.len() - CHANGES_SHOWN
+            total - CHANGES_SHOWN
         ));
     }
     text
@@ -1154,12 +1244,20 @@ fn hint(file: &Path, bytes: &[u8], set: &[String]) -> Option<String> {
 
 /// `file`'s bytes after `set`, without writing them, and the changes `set` makes.
 fn try_set(file: &Path, bytes: Vec<u8>, set: &[String]) -> Option<(Vec<u8>, Vec<Mutation>)> {
-    let mut document = Document::from_bytes(file, bytes).ok()?;
+    let source = Source::from_bytes(file, bytes).ok()?;
     let format = Format::of(file);
-    let mut value = format.parse(&document.text).ok()?;
+    let value = format.parse(source.text()).ok()?;
     let mutations = assignments(&value, set).ok()?;
-    apply(&mut document, &mut value, &mutations, format, "").ok()?;
-    Some((document.bytes(), mutations))
+    let applied = apply_source(&source, value, None, &mutations, format, "", false).ok()?;
+    let out = match applied.edited_text {
+        Some(text) => {
+            let mut doc = Document::from_bytes(file, source.original_bytes().to_vec()).ok()?;
+            doc.text = text;
+            doc.bytes()
+        }
+        None => source.original_bytes().to_vec(),
+    };
+    Some((out, mutations))
 }
 
 /// The value a missing key needs so that `path` can be set below it, and how many indices
@@ -1205,13 +1303,82 @@ pub fn run(
 ) -> Result<String> {
     let editing = !set.is_empty() || !delete.is_empty();
     let name = crate::files::display(file);
-    let (mut document, mut value, format) = if editing || !expect.is_empty() {
-        load_for_edit(file, &name, None)?
-    } else {
-        load(file)?
-    };
+    if editing || !expect.is_empty() {
+        let candidate_owned = (delete.is_empty() && Format::of(file) == Format::Json)
+            .then(|| candidate_root_keys(set, expect))
+            .flatten();
+        let candidate_refs: Option<Vec<&str>> = candidate_owned
+            .as_ref()
+            .map(|keys| keys.iter().map(String::as_str).collect());
+        let (source, mut value, format, mut old_tree) =
+            load_source_for_edit(file, &name, candidate_refs.as_deref())?;
+        let partial = old_tree.is_some();
+
+        // Checked against the file as read, before any change.
+        let mut checked = None;
+        if !expect.is_empty() {
+            let expected = match expectations(&value, expect) {
+                Ok(expected) => expected,
+                Err(_) if partial => {
+                    value = format.parse(source.text())?;
+                    old_tree = None;
+                    expectations(&value, expect)?
+                }
+                Err(error) => return Err(error),
+            };
+            let mut expected = expected;
+            format.expects(&mut expected);
+            let unmet = unmet(&value, &expected, &name);
+            if !unmet.is_empty() {
+                return Err(differ(&unmet, expected.len()));
+            }
+            if !editing {
+                return Ok(format!("checked {name}: {}", as_expected(expected.len())));
+            }
+            checked = Some(as_expected(expected.len()));
+        }
+        // All mutations apply, or none.
+        let try_apply = |value: Value, old_tree: Option<data_json::Tree>| -> Result<Applied> {
+            let mut mutations = assignments(&value, set)?;
+            for path in delete {
+                let dollar_key = value.get("$").is_some();
+                mutations.push((path_in(&value, path, PathUse::Edit { dollar_key })?, None));
+            }
+            apply_source(&source, value, old_tree, &mutations, format, &name, true)
+        };
+        let applied = match try_apply(value, old_tree) {
+            Ok(applied) => Ok(applied),
+            Err(_) if partial => {
+                let full_value = format.parse(source.text())?;
+                try_apply(full_value, None)
+            }
+            Err(error) => Err(error),
+        };
+        let Applied {
+            changes,
+            edited_text,
+            lines,
+            line_count,
+        } = applied.map_err(|mut error| {
+            if let Some(hint) = hint(file, source.original_bytes(), set) {
+                error.message += &format!("; create it first with {hint}");
+            }
+            error
+        })?;
+        if let Some(edited_text) = edited_text {
+            let patched = source.into_patched(edited_text);
+            commit_patched(&BTreeMap::from([(target(file), patched)]))?;
+        }
+        let lines = change_lines(&lines, line_count, &format!("bykit json {name}"));
+        return Ok(match checked {
+            Some(checked) => format!("updated {name}: {changes} ({checked}){lines}"),
+            None => format!("updated {name}: {changes}{lines}"),
+        });
+    }
+
+    let (value, _) = load_value(file)?;
     if let Some(other) = missing {
-        let (_, other, _) = load(other)?;
+        let (other, _) = load_value(other)?;
         let (mut left, mut right) = (BTreeSet::new(), BTreeSet::new());
         keys(&value, "", &mut left);
         keys(&other, "", &mut right);
@@ -1220,44 +1387,6 @@ pub fn run(
             .cloned()
             .collect::<Vec<_>>()
             .join("\n"));
-    }
-    // Checked against the file as read, before any change.
-    let mut checked = None;
-    if !expect.is_empty() {
-        let mut expected = expectations(&value, expect)?;
-        format.expects(&mut expected);
-        let unmet = unmet(&value, &expected, &name);
-        if !unmet.is_empty() {
-            return Err(differ(&unmet, expected.len()));
-        }
-        if !editing {
-            return Ok(format!("checked {name}: {}", as_expected(expected.len())));
-        }
-        checked = Some(as_expected(expected.len()));
-    }
-    if editing {
-        // All mutations apply, or none.
-        let mut mutations = assignments(&value, set)?;
-        for path in delete {
-            let dollar_key = value.get("$").is_some();
-            mutations.push((path_in(&value, path, PathUse::Edit { dollar_key })?, None));
-        }
-        let applied = apply(&mut document, &mut value, &mutations, format, &name);
-        let (changes, write, lines) = applied.map_err(|mut error| {
-            let bytes = document.original.as_deref().unwrap_or_default();
-            if let Some(hint) = hint(file, bytes, set) {
-                error.message += &format!("; create it first with {hint}");
-            }
-            error
-        })?;
-        if write {
-            commit(&BTreeMap::from([(target(file), document)]))?;
-        }
-        let lines = change_lines(&lines, &format!("bykit json {name}"));
-        return Ok(match checked {
-            Some(checked) => format!("updated {name}: {changes} ({checked}){lines}"),
-            None => format!("updated {name}: {changes}{lines}"),
-        });
     }
     let value = get(
         &value,
@@ -1299,7 +1428,7 @@ fn leaf_keys(value: &Value, prefix: &str, output: &mut Vec<String>) {
 /// other locales hold every key too. Keys built at runtime cannot be seen and show as unused.
 /// The result is partial when something could not be read: a key can be used there.
 pub fn unused(file: &Path, paths: &[PathBuf]) -> Result<Body> {
-    let (_, value, _) = load(file)?;
+    let (value, _) = load_value(file)?;
     let mut leaves = Vec::new();
     leaf_keys(&value, "", &mut leaves);
     let locale_dir = fs::canonicalize(file)?.parent().map(Path::to_path_buf);
@@ -1481,7 +1610,7 @@ pub fn set_each(
         }
         named.push((name, identity));
     }
-    let (mut documents, mut totals) = (BTreeMap::new(), [0usize; 3]);
+    let (mut documents, mut totals) = (BTreeMap::<PathBuf, Patched>::new(), [0usize; 3]);
     let (mut checked, mut misses) = (0, Vec::new());
     let count = files.len();
     for (name, entries) in files {
@@ -1499,7 +1628,8 @@ pub fn set_each(
                 named.push(key);
             }
         }
-        let (mut document, mut value, format) = load_for_edit(&path, &name, Some(&named))?;
+        let (source, value, format, old_tree) = load_source_for_edit(&path, &name, Some(&named))?;
+        drop(named);
         // Checked against the file as read, before its changes.
         if !wanted.is_empty() {
             format.expects(&mut wanted);
@@ -1513,14 +1643,14 @@ pub fn set_each(
         for (path, _) in &mutations {
             totals[usize::from(get(&value, path).is_ok())] += 1;
         }
-        let (_, write, _) = apply(&mut document, &mut value, &mutations, format, &name)?;
-        if write {
-            documents.insert(target(&path), document);
+        let applied = apply_source(&source, value, old_tree, &mutations, format, &name, false)?;
+        if let Some(edited_text) = applied.edited_text {
+            documents.insert(target(&path), source.into_patched(edited_text));
         }
     }
     // Files that are only checked.
     for (name, mut wanted) in expected {
-        let (_, value, format) = load(&dir.join(&name))?;
+        let (value, format) = load_value(&dir.join(&name))?;
         format.expects(&mut wanted);
         checked += wanted.len();
         misses.extend(unmet(&value, &wanted, &name));
@@ -1535,7 +1665,7 @@ pub fn set_each(
         });
     }
     invocation.check_paths(documents.keys().map(PathBuf::as_path))?;
-    commit(&documents)?;
+    commit_patched(&documents)?;
     let [added, replaced, _] = totals;
     let mut changes = [(added, "added"), (replaced, "replaced")]
         .iter()
@@ -1561,16 +1691,20 @@ pub fn set_each(
 /// A plan of `{"file": {...}, ...}` given to `flag`, or read from stdin for `-`; entries keep
 /// their order.
 fn read_plan(plan: &str, flag: &str) -> Result<Vec<(String, Value)>> {
-    let text = if plan == "-" {
+    let text: Cow<'_, str> = if plan == "-" {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-        text
+        Cow::Owned(text)
     } else {
-        plan.to_owned()
+        Cow::Borrowed(plan)
     };
     let invalid = |e| input(format!("{flag} expects a JSON object: {e}"));
-    let value = data_json::parse(&text).map_err(invalid)?;
-    if !value.is_object() {
+    serde_json::from_str::<serde::de::IgnoredAny>(&text).map_err(invalid)?;
+    let half = |start| memchr::memmem::find(text.as_bytes(), start).is_some();
+    if half(b"\\u") && (half(b"\\ud") || half(b"\\uD")) {
+        data_json::parse(&text).map_err(invalid)?;
+    }
+    if !text.trim_start().starts_with('{') {
         return Err(input(format!(
             r#"{flag} expects {{"file.json": {{"Key": "value"}}, ...}}"#
         )));
@@ -1688,5 +1822,67 @@ pub mod tests {
         ] {
             assert!(!same(&a, &b), "{a} {b}");
         }
+    }
+
+    #[test]
+    fn partial_root_edit_matches_full_semantics_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.json");
+        let initial = "{\n  \"alpha\": 1,\n  \"a.b\": \"dotted\",\n  \"nested\": { \"x\": 10 },\n  \"omega\": 99\n}\n";
+        fs::write(&path, initial).unwrap();
+
+        // Root-level expectation `.={}` must not match a partial empty map.
+        let err = run(&path, None, false, &[], &[], &[".={}".to_owned()], None).unwrap_err();
+        assert!(err.message.contains("expected value"), "{}", err.message);
+
+        // Literal dotted root key wins over dotted path traversal.
+        run(
+            &path,
+            None,
+            false,
+            &["a.b=updated".to_owned(), "nested.x=20".to_owned()],
+            &[],
+            &["alpha=1".to_owned()],
+            None,
+        )
+        .unwrap();
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            "{\n  \"alpha\": 1,\n  \"a.b\": \"updated\",\n  \"nested\": { \"x\": 20 },\n  \"omega\": 99\n}\n"
+        );
+
+        // Setting a root `$` key makes subsequent `$.child` mutations target that `$` object.
+        run(
+            &path,
+            None,
+            false,
+            &[r#"{"$": {"k": 1}}"#.to_owned(), "$.k=2".to_owned()],
+            &[],
+            &[],
+            None,
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["$"]["k"], json!(2));
+        assert_eq!(parsed["omega"], json!(99));
+
+        // Missing root parent still reports full root sibling keys and creation hint.
+        let err = run(
+            &path,
+            None,
+            false,
+            &["missing_parent.child=1".to_owned()],
+            &[],
+            &[],
+            None,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("alpha"), "{}", err.message);
+        assert!(
+            err.message.contains("create it first with --set"),
+            "{}",
+            err.message
+        );
     }
 }

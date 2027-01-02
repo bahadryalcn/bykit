@@ -17,43 +17,61 @@ use std::{
     fmt,
     hash::{BuildHasher, RandomState},
     ops::Range,
-    sync::LazyLock,
+    sync::OnceLock,
 };
 
 /// Marks a string that stands for a number. The random part, new in every process, keeps it
-/// apart from any text that a file or an argument holds.
-static NUMBER: LazyLock<String> =
-    LazyLock::new(|| format!("\u{0}{:016x}:", RandomState::new().hash_one(0)));
+/// apart from any text that a file or an argument holds. Initialized only when a number cannot
+/// be kept by `serde_json::Number` as written.
+static NUMBER: OnceLock<String> = OnceLock::new();
+
+fn number_mark() -> &'static str {
+    NUMBER.get_or_init(|| format!("\u{0}{:016x}:", RandomState::new().hash_one(0)))
+}
+
 /// The limit of `serde_json`, which the reader here keeps.
 const MAX_DEPTH: usize = 128;
 
+/// Scanned value positions in one contiguous allocation for the whole document.
+pub struct Tree {
+    root: Node,
+    items: Vec<Item>,
+}
+
+impl Tree {
+    fn items(&self, node: &Node) -> &[Item] {
+        let start = node.items_start as usize;
+        &self.items[start..start + node.items_len as usize]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Object,
+    Array,
+    Leaf,
+}
+
 /// Where a value is. A large file has very many of these, so positions take four bytes.
+#[derive(Clone, Copy)]
 struct Node {
     start: u32,
     end: u32,
+    items_start: u32,
+    items_len: u32,
     kind: Kind,
-}
-
-enum Kind {
-    Object(Vec<Item>),
-    Array(Vec<Item>),
-    Leaf,
+    /// Kept inside `Node`'s trailing padding so `Item` stays 32 bytes.
+    plain_key: bool,
 }
 
 impl Node {
     fn span(&self) -> Range<usize> {
         self.start as usize..self.end as usize
     }
-
-    fn items(&self) -> &[Item] {
-        match &self.kind {
-            Kind::Object(items) | Kind::Array(items) => items,
-            Kind::Leaf => &[],
-        }
-    }
 }
 
 /// One member or element.
+#[derive(Clone, Copy)]
 struct Item {
     /// Where its key starts, or its value in an array.
     start: u32,
@@ -61,10 +79,10 @@ struct Item {
     key_end: u32,
     /// The comma after it, 0 for none.
     comma: u32,
-    /// Whether the key is a quoted string without escapes.
-    plain: bool,
     value: Node,
 }
+
+const _: () = assert!(std::mem::size_of::<Item>() == 32);
 
 impl Item {
     fn start(&self) -> usize {
@@ -79,6 +97,10 @@ impl Item {
         (self.comma > 0).then_some(self.comma as usize)
     }
 
+    fn plain(&self) -> bool {
+        self.value.plain_key
+    }
+
     /// The key as it is written.
     fn raw_key<'t>(&self, text: &'t str) -> &'t str {
         text.get(self.start()..self.key_end()).unwrap_or_default()
@@ -86,7 +108,7 @@ impl Item {
 
     fn key<'t>(&self, text: &'t str) -> Result<Cow<'t, str>> {
         let raw = self.raw_key(text);
-        if self.plain {
+        if self.plain() {
             return Ok(Cow::Borrowed(&raw[1..raw.len() - 1]));
         }
         key_text(raw)
@@ -94,7 +116,7 @@ impl Item {
 
     fn is(&self, text: &str, key: &str) -> bool {
         // The length tells most of them apart without a look at the text.
-        if self.plain && self.key_end() - self.start() != key.len() + 2 {
+        if self.plain() && self.key_end() - self.start() != key.len() + 2 {
             return false;
         }
         self.key(text).is_ok_and(|found| found == key)
@@ -103,7 +125,8 @@ impl Item {
 
 /// The number as written, when `value` stands for a number that is kept as text.
 pub fn raw_number(value: &Value) -> Option<&str> {
-    value.as_str()?.strip_prefix(NUMBER.as_str())
+    let mark = NUMBER.get()?;
+    value.as_str()?.strip_prefix(mark.as_str())
 }
 
 /// The text of a number, in either form.
@@ -161,7 +184,7 @@ fn number(token: &str) -> Option<Value> {
     }
     Some(match serde_json::from_str::<serde_json::Number>(token) {
         Ok(value) if value.to_string() == token => Value::Number(value),
-        _ => Value::String(format!("{}{token}", *NUMBER)),
+        _ => Value::String(format!("{}{token}", number_mark())),
     })
 }
 
@@ -241,19 +264,19 @@ pub fn parse(text: &str) -> std::result::Result<Value, serde_json::Error> {
     }
     serde_json::from_str::<IgnoredAny>(text)?;
     scan(text)
-        .and_then(|root| value(text, &root))
+        .and_then(|tree| value(text, &tree, &tree.root))
         // What only the full parser rejects, such as nesting that is too deep.
         .or_else(|_| serde_json::from_str(text))
 }
 
 /// As `parse` for JSONC.
 pub fn parse_jsonc(text: &str) -> std::result::Result<Value, json5::Error> {
-    let Ok(root) = scan(text) else {
+    let Ok(tree) = scan(text) else {
         return json5::from_str(text);
     };
     // `json5` refuses integers beyond 64 bits, so it checks the text with each number as 0.
     let mut checked = text.to_owned();
-    blank_numbers(&root, &mut checked);
+    blank_numbers(&tree, &tree.root, &mut checked);
     if let Err(error) = json5::from_str::<IgnoredAny>(&checked) {
         // The message can quote the line, which has to show the numbers of the file. An error
         // at another place is only about an integer that is too large for `json5`.
@@ -265,15 +288,15 @@ pub fn parse_jsonc(text: &str) -> std::result::Result<Value, json5::Error> {
             _ => error,
         });
     }
-    value(text, &root).or_else(|_| json5::from_str(text))
+    value(text, &tree, &tree.root).or_else(|_| json5::from_str(text))
 }
 
 /// Puts `0` and spaces, the same length, where `text` has a number in JSON spelling.
-fn blank_numbers(node: &Node, text: &mut String) {
-    match &node.kind {
-        Kind::Object(items) | Kind::Array(items) => {
-            for item in items {
-                blank_numbers(&item.value, text);
+fn blank_numbers(tree: &Tree, node: &Node, text: &mut String) {
+    match node.kind {
+        Kind::Object | Kind::Array => {
+            for item in tree.items(node) {
+                blank_numbers(tree, &item.value, text);
             }
         }
         Kind::Leaf => {
@@ -286,38 +309,51 @@ fn blank_numbers(node: &Node, text: &mut String) {
 }
 
 /// The object in `text` with only those of its members that `keys` name, for a change of
-/// these in a large file. `None` when `parse` has to look at the text.
-pub fn members(text: &str, keys: &[&str]) -> Option<Value> {
+/// these in a large file, along with the scanned position tree so `apply_with_tree` need not
+/// scan `text` again. `None` when `parse` has to look at the text.
+pub fn members_with_tree(text: &str, keys: &[&str]) -> Option<(Value, Tree)> {
     serde_json::from_str::<IgnoredAny>(text).ok()?;
     // Half of a surrogate pair, which only the full parser refuses.
     let half = |start| memchr::memmem::find(text.as_bytes(), start).is_some();
     if half(b"\\u") && (half(b"\\ud") || half(b"\\uD")) {
         return None;
     }
-    let root = scan(text).ok()?;
-    let Kind::Object(items) = &root.kind else {
+    let tree = scan(text).ok()?;
+    if tree.root.kind != Kind::Object {
         return None;
-    };
+    }
+    let items = tree.items(&tree.root);
     let (mut places, mut members) = (HashMap::new(), Map::new());
     for key in keys {
         let key = (*key).to_owned();
         let part = Part::Key(key.clone());
-        if let Some(at) = place(text, &root, &part, &mut places, keys.len()) {
-            members.insert(key, value(text, &items[at].value).ok()?);
+        if let Some(at) = place(text, &tree, &tree.root, &part, &mut places, keys.len()) {
+            members.insert(key, value(text, &tree, &items[at].value).ok()?);
         }
     }
-    Some(Value::Object(members))
+    Some((Value::Object(members), tree))
+}
+
+#[cfg(test)]
+pub fn members(text: &str, keys: &[&str]) -> Option<Value> {
+    members_with_tree(text, keys).map(|(value, _)| value)
 }
 
 /// The members of the object that `text`, already parsed, is, in order. Unlike a map, this
 /// keeps a key that is there twice.
 pub fn entries(text: &str) -> Result<Vec<(String, Value)>> {
-    let Kind::Object(items) = scan(text)?.kind else {
+    let tree = scan(text)?;
+    if tree.root.kind != Kind::Object {
         return Err(unclear());
-    };
-    items
-        .into_iter()
-        .map(|item| Ok((item.key(text)?.into_owned(), value(text, &item.value)?)))
+    }
+    tree.items(&tree.root)
+        .iter()
+        .map(|item| {
+            Ok((
+                item.key(text)?.into_owned(),
+                value(text, &tree, &item.value)?,
+            ))
+        })
         .collect()
 }
 
@@ -346,8 +382,11 @@ pub fn render(value: &Value, indent: Option<&str>) -> String {
         }
         None => value.to_string(),
     };
+    let Some(raw_mark) = NUMBER.get() else {
+        return text;
+    };
     // The mark as it is printed, after the opening quote.
-    let mark = serde_json::to_string(NUMBER.as_str()).expect("JSON string");
+    let mark = serde_json::to_string(raw_mark.as_str()).expect("JSON string");
     let mark = &mark[..mark.len() - 1];
     if !text.contains(mark) {
         return text;
@@ -430,14 +469,26 @@ fn unclear() -> crate::Error {
 }
 
 /// The positions of every value in `text`, which a parser has accepted or will check.
-fn scan(text: &str) -> Result<Node> {
+fn scan(text: &str) -> Result<Tree> {
     if u32::try_from(text.len()).is_err() {
         return Err(unclear());
     }
-    node(text, skip(text, 0), 0)
+    let mut items = Vec::new();
+    let mut scratch = Vec::new();
+    let root = node(text, skip(text, 0), 0, &mut items, &mut scratch)?;
+    if items.capacity().saturating_sub(items.len()) > 256 {
+        items.shrink_to_fit();
+    }
+    Ok(Tree { root, items })
 }
 
-fn node(text: &str, at: usize, depth: usize) -> Result<Node> {
+fn node(
+    text: &str,
+    at: usize,
+    depth: usize,
+    items: &mut Vec<Item>,
+    scratch: &mut Vec<Item>,
+) -> Result<Node> {
     let close = match text.as_bytes().get(at) {
         Some(b'{') => b'}',
         Some(b'[') => b']',
@@ -449,14 +500,17 @@ fn node(text: &str, at: usize, depth: usize) -> Result<Node> {
             return Ok(Node {
                 start: at as u32,
                 end: end as u32,
+                items_start: 0,
+                items_len: 0,
                 kind: Kind::Leaf,
+                plain_key: false,
             });
         }
     };
     if depth + 1 >= MAX_DEPTH {
         return Err(unclear());
     }
-    let mut items = Vec::new();
+    let scratch_base = scratch.len();
     let mut next = skip(text, at + 1);
     while text.as_bytes().get(next) != Some(&close) {
         let start = next;
@@ -469,7 +523,8 @@ fn node(text: &str, at: usize, depth: usize) -> Result<Node> {
             }
             next = skip(text, colon + 1);
         }
-        let value = node(text, next, depth + 1)?;
+        let mut value = node(text, next, depth + 1, items, scratch)?;
+        value.plain_key = plain;
         next = skip(text, value.end as usize);
         let mut comma = 0;
         if text.as_bytes().get(next) == Some(&b',') {
@@ -478,22 +533,27 @@ fn node(text: &str, at: usize, depth: usize) -> Result<Node> {
         } else if text.as_bytes().get(next) != Some(&close) {
             return Err(unclear());
         }
-        items.push(Item {
+        scratch.push(Item {
             start: start as u32,
             key_end: key_end as u32,
             comma: comma as u32,
-            plain,
             value,
         });
     }
+    let items_start = u32::try_from(items.len()).map_err(|_| unclear())?;
+    let items_len = u32::try_from(scratch.len() - scratch_base).map_err(|_| unclear())?;
+    items.extend(scratch.drain(scratch_base..));
     Ok(Node {
         start: at as u32,
         end: next as u32 + 1,
+        items_start,
+        items_len,
         kind: if close == b'}' {
-            Kind::Object(items)
+            Kind::Object
         } else {
-            Kind::Array(items)
+            Kind::Array
         },
+        plain_key: false,
     })
 }
 
@@ -529,20 +589,24 @@ fn key_text(token: &str) -> Result<Cow<'_, str>> {
         .ok_or_else(unclear)
 }
 
-fn value(text: &str, node: &Node) -> Result<Value> {
-    Ok(match &node.kind {
-        Kind::Object(items) => {
+fn value(text: &str, tree: &Tree, node: &Node) -> Result<Value> {
+    Ok(match node.kind {
+        Kind::Object => {
             // As both parsers: of a key that is there twice, the last value counts.
+            let items = tree.items(node);
             let mut map = Map::with_capacity(items.len());
             for item in items {
-                map.insert(item.key(text)?.into_owned(), value(text, &item.value)?);
+                map.insert(
+                    item.key(text)?.into_owned(),
+                    value(text, tree, &item.value)?,
+                );
             }
             Value::Object(map)
         }
-        Kind::Array(items) => Value::Array(
-            items
+        Kind::Array => Value::Array(
+            tree.items(node)
                 .iter()
-                .map(|item| value(text, &item.value))
+                .map(|item| value(text, tree, &item.value))
                 .collect::<Result<_>>()?,
         ),
         Kind::Leaf => {
@@ -590,16 +654,26 @@ fn unit(text: &str) -> Option<&str> {
 /// Applies every mutation to the text. Only the text of the changed values, added members and
 /// deleted ones differs. The result is read back: it must hold the edited value.
 pub fn apply(before: &str, mutations: &[Mutation]) -> Result<String> {
-    let old = scan(before)?;
+    apply_with_tree(before, None, mutations)
+}
+
+pub fn apply_with_tree(before: &str, old: Option<Tree>, mutations: &[Mutation]) -> Result<String> {
+    let old = match old {
+        Some(old) => old,
+        None => scan(before)?,
+    };
     // One reading of the text serves as many changes as do not touch each other.
     let (edits, mut done) = batch(before, &old, mutations)?;
     let mut text = data::splice(before, edits)?;
     while done < mutations.len() {
-        let (edits, more) = batch(&text, &scan(&text)?, &mutations[done..])?;
+        let next_tree = scan(&text)?;
+        let (edits, more) = batch(&text, &next_tree, &mutations[done..])?;
+        drop(next_tree);
         text = data::splice(&text, edits)?;
         done += more;
     }
     if !only_changed(before, &old, &text, mutations) {
+        drop(old);
         let mut value = parse(before)?;
         for (path, new) in mutations {
             data::mutate(&mut value, path, new.clone())?;
@@ -621,7 +695,7 @@ struct Added<'a> {
 }
 
 /// The edits for the first of `mutations`, and how many they are: at least one.
-fn batch(text: &str, root: &Node, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)> {
+fn batch(text: &str, tree: &Tree, mutations: &[Mutation]) -> Result<(Vec<data::Edit>, usize)> {
     let unit = unit(text);
     let mut edits: Vec<data::Edit> = Vec::new();
     // Where the replaced values start and end, and the objects with new members.
@@ -630,11 +704,11 @@ fn batch(text: &str, root: &Node, mutations: &[Mutation]) -> Result<(Vec<data::E
     let mut places = HashMap::new();
     for (done, (path, new)) in mutations.iter().enumerate() {
         let (last, ancestors) = path.split_last().ok_or_else(unclear)?;
-        let mut node = Some(root);
+        let mut node = Some(&tree.root);
         for part in ancestors {
             node = node.and_then(|node| {
-                let found = place(text, node, part, &mut places, mutations.len())?;
-                node.items().get(found).map(|item| &item.value)
+                let found = place(text, tree, node, part, &mut places, mutations.len())?;
+                tree.items(node).get(found).map(|item| &item.value)
             });
         }
         // An earlier change may have made what this one names, so it needs the new text.
@@ -645,10 +719,10 @@ fn batch(text: &str, root: &Node, mutations: &[Mutation]) -> Result<(Vec<data::E
                 Ok((edits, done))
             }
         };
-        let Some(node) = node.filter(|node| !matches!(node.kind, Kind::Leaf)) else {
+        let Some(node) = node.filter(|node| node.kind != Kind::Leaf) else {
             return again(edits);
         };
-        let items = node.items();
+        let items = tree.items(node);
         // Whether a change of the text from `start` to `end` leaves those before it alone.
         let apart = |start: usize, end: usize| {
             replaced
@@ -660,9 +734,9 @@ fn batch(text: &str, root: &Node, mutations: &[Mutation]) -> Result<(Vec<data::E
             if done > 0 {
                 return Ok((edits, done));
             }
-            return delete_all(text, node, last, mutations, ancestors);
+            return delete_all(text, tree, node, last, mutations, ancestors);
         };
-        if let Some(at) = place(text, node, last, &mut places, mutations.len()) {
+        if let Some(at) = place(text, tree, node, last, &mut places, mutations.len()) {
             let old = &items[at].value;
             let span = old.span();
             let inside = added
@@ -671,11 +745,11 @@ fn batch(text: &str, root: &Node, mutations: &[Mutation]) -> Result<(Vec<data::E
             if inside || !apart(span.start, span.end) {
                 return again(edits);
             }
-            if data::same(&value(text, old)?, new) {
+            if data::same(&value(text, tree, old)?, new) {
                 continue;
             }
             // A container that was on one line stays on one line.
-            let one_line = !matches!(old.kind, Kind::Leaf) && !text[span.clone()].contains('\n');
+            let one_line = old.kind != Kind::Leaf && !text[span.clone()].contains('\n');
             let new = placed(new, unit, margin(text, unit, span.start), !one_line);
             replaced.insert(span.start, span.end);
             edits.push((span, new));
@@ -748,14 +822,15 @@ fn first_member(text: &str, node: &Node, key: &str, new: &Value, unit: Option<&s
 /// element of `node`, and others of the same object, and how many they are.
 fn delete_all(
     text: &str,
+    tree: &Tree,
     node: &Node,
     last: &Part,
     mutations: &[Mutation],
     ancestors: &[Part],
 ) -> Result<(Vec<data::Edit>, usize)> {
-    let items = node.items();
+    let items = tree.items(node);
     let Part::Key(_) = last else {
-        let at = find(text, node, last).ok_or_else(unclear)?;
+        let at = find(text, tree, node, last).ok_or_else(unclear)?;
         return Ok((delete(text, &node.span(), items, &[at]), 1));
     };
     // Every member of a key that is there twice goes, or an earlier one would return.
@@ -787,16 +862,21 @@ fn delete_all(
 /// As `find`, with the keys of a large object kept in `places` for the next of many `lookups`.
 fn place<'t>(
     text: &'t str,
+    tree: &Tree,
     node: &Node,
     part: &Part,
     places: &mut HashMap<u32, HashMap<Cow<'t, str>, usize>>,
     lookups: usize,
 ) -> Option<usize> {
-    let (Kind::Object(items), Part::Key(key)) = (&node.kind, part) else {
-        return find(text, node, part);
+    if node.kind != Kind::Object {
+        return find(text, tree, node, part);
+    }
+    let Part::Key(key) = part else {
+        return find(text, tree, node, part);
     };
+    let items = tree.items(node);
     if items.len() < 64 || lookups < 16 {
-        return find(text, node, part);
+        return find(text, tree, node, part);
     }
     let keys = places.entry(node.start).or_insert_with(|| {
         let keys = items.iter().enumerate();
@@ -807,10 +887,12 @@ fn place<'t>(
 }
 
 /// The position of the member or element `part` names, the last one of a key.
-fn find(text: &str, node: &Node, part: &Part) -> Option<usize> {
-    match (&node.kind, part) {
-        (Kind::Object(items), Part::Key(key)) => items.iter().rposition(|item| item.is(text, key)),
-        (Kind::Array(items), Part::Index(index)) => slot(items.len(), *index),
+fn find(text: &str, tree: &Tree, node: &Node, part: &Part) -> Option<usize> {
+    match (node.kind, part) {
+        (Kind::Object, Part::Key(key)) => {
+            tree.items(node).iter().rposition(|item| item.is(text, key))
+        }
+        (Kind::Array, Part::Index(index)) => slot(tree.items(node).len(), *index),
         _ => None,
     }
 }
@@ -818,21 +900,22 @@ fn find(text: &str, node: &Node, part: &Part) -> Option<usize> {
 /// Whether `after` is valid and reads as `before`, scanned as `old`, with just `mutations`
 /// made. Told from the texts, without the values of both. `false` also where that is not
 /// simple to tell.
-fn only_changed(before: &str, old: &Node, after: &str, mutations: &[Mutation]) -> bool {
+fn only_changed(before: &str, old: &Tree, after: &str, mutations: &[Mutation]) -> bool {
     let changes: Vec<Change> = mutations
         .iter()
         .map(|(path, new)| (path.as_slice(), new.as_ref()))
         .collect();
     serde_json::from_str::<IgnoredAny>(after).is_ok()
-        && scan(after).is_ok_and(|new| follows((before, old), (after, &new), &changes))
+        && scan(after)
+            .is_ok_and(|new| follows((before, old, &old.root), (after, &new, &new.root), &changes))
 }
 
 /// The rest of a path below a container, and what is there afterwards.
 type Change<'a> = (&'a [Part], Option<&'a Value>);
 
-fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> bool {
-    let ((old_text, old), (new_text, new)) = (before, after);
-    if std::mem::discriminant(&old.kind) != std::mem::discriminant(&new.kind) {
+fn follows(before: (&str, &Tree, &Node), after: (&str, &Tree, &Node), changes: &[Change]) -> bool {
+    let ((old_text, old_tree, old), (new_text, new_tree, new)) = (before, after);
+    if old.kind != new.kind {
         return false;
     }
     let mut places = HashMap::new();
@@ -846,7 +929,7 @@ fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> b
         if let (Part::Key(key), [], None) = (first, rest, value) {
             gone.insert(key);
         }
-        let at = place(old_text, old, first, &mut places, changes.len());
+        let at = place(old_text, old_tree, old, first, &mut places, changes.len());
         match (at, first, value) {
             // The elements after it move, so another index may mean another one.
             (Some(_), Part::Index(_), None) if rest.is_empty() && changes.len() > 1 => {
@@ -858,10 +941,10 @@ fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> b
         }
     }
     let reads = |item: &Item, want: &Value| {
-        value(new_text, &item.value).is_ok_and(|found| data::same(&found, want))
+        value(new_text, new_tree, &item.value).is_ok_and(|found| data::same(&found, want))
     };
-    let mut others = new.items().iter();
-    for (at, item) in old.items().iter().enumerate() {
+    let mut others = new_tree.items(new).iter();
+    for (at, item) in old_tree.items(old).iter().enumerate() {
         let changes = inside.get(&at).map(Vec::as_slice);
         if let Some([([], None)]) = changes {
             continue;
@@ -877,9 +960,11 @@ fn follows(before: (&str, &Node), after: (&str, &Node), changes: &[Change]) -> b
             && match changes {
                 None => old_text[item.value.span()] == new_text[other.value.span()],
                 Some([([], Some(want))]) => reads(other, want),
-                Some(changes) => {
-                    follows((old_text, &item.value), (new_text, &other.value), changes)
-                }
+                Some(changes) => follows(
+                    (old_text, old_tree, &item.value),
+                    (new_text, new_tree, &other.value),
+                    changes,
+                ),
             };
         if !kept {
             return false;
@@ -962,7 +1047,8 @@ mod tests {
             " 7 ",
             r#""text""#,
         ] {
-            let exact = value(text, &scan(text).unwrap()).unwrap();
+            let tree = scan(text).unwrap();
+            let exact = value(text, &tree, &tree.root).unwrap();
             assert_eq!(read(text), Some(exact), "{text}");
         }
         // Left to the exact reading, which keeps their text, or to its errors.

@@ -139,7 +139,7 @@ fn apply_all(text: &str, mutations: &[Mutation]) -> Result<String> {
     // which are both null in JSON.
     let mut value = read(text)?;
     let mut json = serde_json::to_value(&value)?;
-    let mut text = text.to_owned();
+    let mut text = std::borrow::Cow::Borrowed(text);
     let mut changed = false;
     for (path, new) in mutations {
         let inside =
@@ -161,10 +161,10 @@ fn apply_all(text: &str, mutations: &[Mutation]) -> Result<String> {
             }
         }
         check_depth(&text)?;
-        let document = ImDocument::parse(text.as_str()).map_err(|e| input(e.message()))?;
+        let document = ImDocument::parse(text.as_ref()).map_err(|e| input(e.message()))?;
         let edits = edit(&text, document.as_table(), path, new.as_ref())?;
         drop(document);
-        text = data::splice(&text, edits)?;
+        text = std::borrow::Cow::Owned(data::splice(&text, edits)?);
         changed = true;
         let new = new.map(|new| new.toml);
         let shown = new.as_ref().map(serde_json::to_value).transpose()?;
@@ -174,11 +174,13 @@ fn apply_all(text: &str, mutations: &[Mutation]) -> Result<String> {
     if changed {
         let after =
             read(&text).map_err(|e| input(format!("the result would not parse: {}", e.message)))?;
-        if !same_toml(&after, &value) || !same(&serde_json::to_value(&after)?, &json) {
+        let toml_ok = same_toml(&after, &value);
+        drop(value);
+        if !toml_ok || !same(&serde_json::to_value(&after)?, &json) {
             return Err(input("the result would not read back as the new value"));
         }
     }
-    Ok(text)
+    Ok(text.into_owned())
 }
 
 fn read(text: &str) -> Result<Toml> {
