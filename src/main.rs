@@ -787,7 +787,7 @@ struct DiffArgs {
     #[arg(short = 'f', long)]
     file: Option<PathBuf>,
     /// Compare the index with HEAD
-    #[arg(long, conflicts_with = "conflicts")]
+    #[arg(long, alias = "cached", conflicts_with = "conflicts")]
     staged: bool,
     /// Changes since the merge base of REV and HEAD, up to the working tree (with --staged: up to the index)
     #[arg(long, value_name = "REV", conflicts_with = "conflicts")]

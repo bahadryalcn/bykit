@@ -97,6 +97,11 @@ pub(crate) fn browser_args(profile: &Path) -> Vec<String> {
         ]
         .map(String::from),
     );
+    // Without a login keychain that can be opened (another HOME), Chrome waits for it before
+    // its first http request. The profile is temporary, so it has nothing to protect.
+    if cfg!(target_os = "macos") {
+        args.insert(0, "--use-mock-keychain".into());
+    }
     args
 }
 

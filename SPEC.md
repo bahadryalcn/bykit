@@ -582,7 +582,8 @@ expressions in JavaScript, and the text between JSX tags, where a quote is an ap
 quote that is not closed on its line, in a language whose strings end there, starts no string.
 A shell here-document is read as a script of its own, so its comments and strings are skipped
 and the rest is replaced, together with both delimiters. A YAML block (`run: |`) is read the
-same way.
+same way. So is the dollar-quoted body after `AS` or `DO` in SQL; any other `$$text$$` is a
+string, as is a Ruby percent literal (`%q(text)`, `%w[a b]`, `%(text)`).
 Limit the paths or globs to the intended sources and review the dry run before applying.
 Default is a dry run: print `N matches in M files (dry run)` (`1 match in 1 file (dry run)`)
 and the first matches per file within budget, each file headed `path (N matches)`
@@ -679,7 +680,8 @@ context after the last kept match stays, the context before the first dropped on
 `-` as the only path searches the text from a pipe: `git status --short | bykit find '^ M' -`.
 Its lines have no file name above them, and `--count` prints only the number.
 `-v`/`--invert-match` shows the lines without a match. `-o`/`--only-matching` shows only the
-matched text, each match on its own line. Neither goes with `--enclosing`, and `-o` not with
+matched text, each match on its own line, and counts these matches. With `--count` and several
+`-e`, `-v` gives a total for each pattern. Neither goes with `--enclosing`, and `-o` not with
 `-v`, `--files`, `--count` or context.
 `--enclosing` shows the declaration around a match where the language can be scanned.
 Long declarations keep the lines near the match and a command for the complete range.
@@ -1149,7 +1151,9 @@ Both commands honor `BYKIT_READ_ONLY`, protected paths and the events log.
 Bykit must be on the agent's PATH.
 
 The hook rewrites literal `npm test`, `node --test`, `cat FILE`, `grep [-F] WORD FILE`,
-`head -n N FILE` (also `-N` and `-nN`) and `sed -n 'A,Bp' FILE` into compact Bykit commands.
+`head -n N FILE` (also `-N`, `-nN` and no count) and `sed -n 'A,Bp' FILE` into compact Bykit
+commands. In Claude Code's auto mode every command stays as written: it was reviewed before the
+hook runs, and a changed one can be denied.
 A `node`, `bun`, `deno`, `tsx` or `npx` command that is word for word `scripts.test` of the
 `package.json` in its folder is a test run too: it is what `npm test` runs.
 For two to eight verified text files, `cat` becomes `bykit read --all -- FILE...`.
@@ -2417,7 +2421,7 @@ the selection may show failures with `exit: 0`. The raw last lines, full log and
 Terminal output selects diagnostic lines in two tiers, each with two preceding lines.
 Lines that state a failure (strong, six following lines): `above baseline`,
 `(baseline N`, `"exitCode": 1`-style and `"success": false` JSON fields, `error TS…`,
-`error[E…]`, `error:`/`fatal:` at line start, `panicked at`, `FAIL`/`FAILED`,
+`error[E…]`, `error:`/`fatal:`/`panic:` at line start, `panicked at`, `FAIL`/`FAILED`,
 `FAIL: `/`ERROR: ` (unittest), `Traceback`, an exception line (`Error: …`,
 `TypeError: …`, `AssertionError [CODE]: …`, `Uncaught Error: …`; the exception name starts
 the line, also after indentation or pytest's `E` prefix as in `E       TypeError: …`; an

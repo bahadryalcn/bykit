@@ -1092,7 +1092,17 @@ fn literal_reads_rewrite_without_granting_permission() {
             5_000,
         ),
         ("npm test", "bykit run --timeout 601 -- npm test", 600_001),
+        (
+            "head 'read me.txt'",
+            "bykit read --all --lines 1:10 -- 'read me.txt'",
+            5_000,
+        ),
+        ("cat -- 'read me.txt'", "bykit read -- 'read me.txt'", 5_000),
     ] {
+        // Claude's auto mode has reviewed the command as it is.
+        let auto = json!({"hook_event_name":"PreToolUse","cwd":project.path(),"tool_name":"Bash",
+                          "permission_mode":"auto","tool_input":{"command":command}});
+        assert_eq!(handle(&project, "claude", auto), "", "{command}");
         let reply: Value = serde_json::from_str(&run("claude", command, timeout)).unwrap();
         assert_eq!(
             reply["hookSpecificOutput"],
@@ -1106,6 +1116,7 @@ fn literal_reads_rewrite_without_granting_permission() {
         "head -n 2 'read me.txt' | sort",
         "head -n 2 'read me.txt'; git status",
         "head -n 0 'read me.txt'",
+        "head -q",
         "sed -n '3,2p' 'read me.txt'",
         "sed -n '1,2p;3d' 'read me.txt'",
         "head -n 2 \"$FILE\"",

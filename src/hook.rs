@@ -1315,6 +1315,11 @@ fn shell_tool(agent: Agent, event: &Value) -> bool {
 }
 
 fn rewrite_reply(agent: Agent, event: &Value, self_exe: bool) -> Option<Value> {
+    // In auto mode, Claude Code has reviewed the command before the hook runs, and can deny
+    // one that the hook changed: a lost reply.
+    if agent == Agent::Claude && event["permission_mode"] == "auto" {
+        return None;
+    }
     let cwd = checked_cwd(event)?;
     match agent {
         Agent::Opencode => {
@@ -3865,11 +3870,14 @@ fn rewrite_readonly_single(
         ["git", "diff", ..] | ["git", "--no-pager", "diff", ..] => rewrite_git_diff(&parsed, cwd),
         ["git", "show", ..] => rewrite_git_show(&parsed, cwd, from_cd, None),
         ["git", "log", ..] | ["git", "--no-pager", "log", ..] => rewrite_git_log(&parsed, cwd),
-        ["cat", path] if file(path) => Some(format!("bykit read -- {}", parsed[1].1)),
+        ["cat", path] | ["cat", "--", path] if file(path) => {
+            Some(format!("bykit read -- {}", parsed[words.len() - 1].1))
+        }
         ["cat", paths @ ..] if (2..=8).contains(&paths.len()) && paths.iter().all(|p| file(p)) => {
             let files = parsed[1..].iter().map(|word| word.1).collect::<Vec<_>>();
             Some(format!("bykit read --all -- {}", files.join(" ")))
         }
+        ["head", path] if !path.starts_with('-') => range(1, 1, 10),
         ["head", _, _] | ["head", "-n", _, _] => {
             let last = words.len() - 1;
             range(last, 1, parse_head_count(&words[..last])?)

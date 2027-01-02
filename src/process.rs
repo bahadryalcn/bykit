@@ -2921,9 +2921,20 @@ fn log_evidence_reader(
     // the scan before the next distinct failure. Only compare whole states: two clipped
     // excerpts can be identical with different details outside the window.
     let mut groups = std::collections::HashMap::<String, usize>::new();
-    let mut record = |number, hit: Entry| {
-        if hit.tier.is_none() || pattern.is_some_and(|p| !p.is_match(&hit.text)) {
+    let mut windowed = 0;
+    // `line` is the whole line, where it is in memory.
+    let mut record = |number, mut hit: Entry, line: Option<&str>| {
+        if hit.tier.is_none() {
             return false;
+        }
+        if let Some(pattern) = pattern.filter(|p| !p.is_match(&hit.text)) {
+            // The pattern can match outside the part that prints: show that part, once.
+            let found = line.and_then(|line| Some((line, pattern.find(line)?)));
+            let Some((line, found)) = found.filter(|_| windowed != number) else {
+                return false;
+            };
+            windowed = number;
+            hit.text = around(line, found.end(), false).0;
         }
         if compact && !hit.text.starts_with('…') && hit.text.chars().nth(LINE_CHARS - 1).is_none()
         {
@@ -2991,7 +3002,7 @@ fn log_evidence_reader(
                     let line = &text[line_start..line_end];
                     let mut scan = LineScan::new("", false);
                     for hit in scan.push(line, true) {
-                        if record(number, hit) {
+                        if record(number, hit, Some(line)) {
                             return Ok(());
                         }
                     }
@@ -3014,16 +3025,19 @@ fn log_evidence_reader(
         number += 1;
         let mut scan = LineScan::new("", false);
         let mut piece = start;
+        let mut pieces = 0;
         loop {
             let stripped = strip_ansi_into(&piece, &mut stripped_buf);
+            let whole = (pieces == 0 && rest.is_none()).then_some(stripped);
             for hit in scan.push(stripped, rest.is_none()) {
-                if record(number, hit) {
+                if record(number, hit, whole) {
                     return Ok(());
                 }
             }
             let Some(held) = &mut rest else { break };
             let (next, more) = next_piece(input, held)?;
             piece = next;
+            pieces += 1;
             if !more {
                 rest = None;
             }
@@ -3414,12 +3428,13 @@ pub(crate) fn hit_tier(line: &str) -> Option<usize> {
     find_hit(line).map(|(tier, _)| tier)
 }
 
-const ASCII_HIT_NEEDLES: [&str; 15] = [
+const ASCII_HIT_NEEDLES: [&str; 16] = [
     "error",
     "fail",
     "fatal",
     "exception",
     "panicked",
+    "panic: ",
     "traceback",
     "baseline",
     "deadline",
@@ -3432,12 +3447,13 @@ const ASCII_HIT_NEEDLES: [&str; 15] = [
     "\"ok\":",
 ];
 
-const UTF8_HIT_NEEDLES: [&str; 19] = [
+const UTF8_HIT_NEEDLES: [&str; 20] = [
     "error",
     "fail",
     "fatal",
     "exception",
     "panicked",
+    "panic: ",
     "traceback",
     "baseline",
     "deadline",
@@ -3579,7 +3595,7 @@ fn strong_hits(line: &str, from: usize) -> impl Iterator<Item = regex::Match<'_>
         Regex::new(concat!(
             r"\bFAIL(?:ED)?\b|^(?:FAIL|ERROR): |Traceback \(most recent call last\)",
             r"|\[(?:ERROR|FATAL)\]|\b\d{2}:\d{2}:\d{2}\S*\s+\[?(?:ERROR|FATAL)\]?(?:\s|:|$)",
-            r"|^\s*(?:E\s+)?(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
+            r"|^panic: |^\s*(?:E\s+)?(?:Uncaught\s+)?[\w.]*(?:Error|Exception)(?:\s*\[\w+\])?:\s",
         ))
         .expect("cased strong pattern")
     });

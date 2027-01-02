@@ -972,6 +972,7 @@ fn parse_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<CellValue>>)> {
 fn parse_jsonl(text: &str, path: &Path) -> Result<(Vec<String>, Vec<Vec<CellValue>>)> {
     let mut parsed = Vec::new();
     let mut all_objects = true;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -998,6 +999,8 @@ fn parse_jsonl(text: &str, path: &Path) -> Result<(Vec<String>, Vec<Vec<CellValu
         serde_json::Value::Number(n) => n
             .as_i64()
             .map(CellValue::Int)
+            // SQLite has no such integer, and a real would make different ids equal.
+            .or_else(|| n.as_u64().map(|n| CellValue::Text(n.to_string())))
             .or_else(|| n.as_f64().map(CellValue::Real))
             .unwrap_or_else(|| CellValue::Text(n.to_string())),
         serde_json::Value::String(s) => CellValue::Text(s.clone()),

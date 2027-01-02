@@ -37,21 +37,24 @@ pub fn search(query: &Query, patterns: &[String], shown: Shown) -> Result<Body> 
             found.add(None, &text);
             return Ok(found.body(None));
         }
-        // As for files: a total for each pattern.
-        let mut totals = Vec::new();
-        let mut total = 0;
+        let mut all = Vec::new();
         for pattern in patterns {
             let mut found = Found::new(query, std::slice::from_ref(pattern), shown)?;
             found.add(None, &text);
-            total += found.total;
-            totals.push(format!("{pattern}: {}", found.total));
+            all.push(found);
         }
-        return Ok(Body {
-            total: Some(total),
-            ..Body::text(totals.join("\n"))
-        });
+        return Ok(totals(patterns, &all, None));
     }
-    let mut out = Found::new(query, patterns, shown)?;
+    // As for a pipe: a total for each of several patterns.
+    let each = query.count && patterns.len() > 1;
+    let mut outs = if each {
+        patterns
+            .iter()
+            .map(|pattern| Found::new(query, std::slice::from_ref(pattern), shown))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![Found::new(query, patterns, shown)?]
+    };
     let (missing, paths): (Vec<PathBuf>, Vec<PathBuf>) = query
         .paths
         .iter()
@@ -82,18 +85,43 @@ pub fn search(query: &Query, patterns: &[String], shown: Shown) -> Result<Body> 
             partial.push(super::stopped(query.deadline));
             break;
         }
-        if out.full() {
-            break;
-        }
         match std::fs::read(&file) {
-            // As everywhere: a file with a NUL byte is no text.
-            Ok(bytes) if bytes.contains(&0) => {}
-            Ok(bytes) => out.add(Some(&file), &String::from_utf8_lossy(&bytes)),
+            Ok(bytes) => {
+                // UTF-16 with its mark is text, as in the fast search.
+                let text = match crate::files::decoded_source(&file, &bytes) {
+                    Ok(text) => text,
+                    Err(_) => String::from_utf8_lossy(&bytes),
+                };
+                // As everywhere: a file with a NUL byte is no text.
+                if !text.contains('\0') {
+                    for out in &mut outs {
+                        out.add(Some(&file), &text);
+                    }
+                }
+            }
             Err(error) => skipped.add_path(&file, error),
         }
     }
     partial.extend(skipped.note());
-    Ok(out.body((!partial.is_empty()).then(|| partial.join("; "))))
+    let partial = (!partial.is_empty()).then(|| partial.join("; "));
+    if each {
+        return Ok(totals(patterns, &outs, partial));
+    }
+    Ok(outs.remove(0).body(partial))
+}
+
+/// `PATTERN: TOTAL` for each pattern.
+fn totals(patterns: &[String], found: &[Found], partial: Option<String>) -> Body {
+    let lines: Vec<String> = patterns
+        .iter()
+        .zip(found)
+        .map(|(pattern, found)| format!("{pattern}: {}", found.total))
+        .collect();
+    Body {
+        total: Some(found.iter().map(|found| found.total).sum()),
+        partial,
+        ..Body::text(lines.join("\n"))
+    }
 }
 
 fn compiled(pattern: &str, ignore_case: bool, literal: bool) -> Result<regex::Regex> {
@@ -163,11 +191,6 @@ impl<'a> Found<'a> {
         })
     }
 
-    fn full(&self) -> bool {
-        let max = self.query.max;
-        max.is_some_and(|max| if self.query.files { self.files } else { self.total } >= max)
-    }
-
     /// Adds the matches in `source`, under the name of its file.
     fn add(&mut self, file: Option<&Path>, source: &str) {
         let query = self.query;
@@ -176,7 +199,7 @@ impl<'a> Found<'a> {
         for (index, line) in lines.iter().enumerate() {
             if self.regex.is_match(line) != self.shown.inverted {
                 hits.push(index);
-                if query.files || !query.count && query.max == Some(self.total + hits.len()) {
+                if query.files {
                     break;
                 }
             }
@@ -184,8 +207,37 @@ impl<'a> Found<'a> {
         if hits.is_empty() {
             return;
         }
+        // All matches are counted, and only the first `--max` of them are shown.
+        let max = query.max.filter(|_| !query.count).unwrap_or(usize::MAX);
+        let room = max.saturating_sub(if query.files { self.files } else { self.total });
         self.files += 1;
+        if self.shown.matches && !self.shown.inverted {
+            let mut places = hits
+                .iter()
+                .flat_map(|&index| self.regex.find_iter(lines[index]).map(move |m| (index, m)));
+            let text: Vec<String> = places
+                .by_ref()
+                .take(room)
+                .map(|(index, found)| {
+                    let found = clip_around(found.as_str(), 0, 0, query.chars);
+                    format!("{}: {found}\n", index + 1)
+                })
+                .collect();
+            self.total += text.len() + places.count();
+            if let Some(name) = file.map(display).filter(|_| room > 0) {
+                self.text.push_str(&format!("{name}\n"));
+                self.heads.insert(name);
+            }
+            self.text.extend(text);
+            return;
+        }
         self.total += hits.len();
+        if room == 0 {
+            return;
+        }
+        // The context before the first match that is left out goes, too.
+        let dropped = hits.get(room).copied();
+        hits.truncate(room);
         let name = file.map(display);
         if query.files || query.count {
             let count = hits.len();
@@ -202,20 +254,11 @@ impl<'a> Found<'a> {
             self.text.push('\n');
             self.heads.insert(name);
         }
-        if self.shown.matches && !self.shown.inverted {
-            for index in hits {
-                for found in self.regex.find_iter(lines[index]) {
-                    let found = clip_around(found.as_str(), 0, 0, query.chars);
-                    self.text.push_str(&format!("{}: {found}\n", index + 1));
-                }
-            }
-            return;
-        }
         let mut next = 0;
         for (at, index) in hits.iter().enumerate() {
             let first = index.saturating_sub(query.before).max(next);
             // A later match prints its own line.
-            let limit = hits.get(at + 1).copied().unwrap_or(lines.len());
+            let limit = hits.get(at + 1).copied().or(dropped).unwrap_or(lines.len());
             let last = (index + query.after + 1).min(limit);
             let end = last.max(index + 1);
             for (number, line) in (first..).zip(&lines[first..end]) {
@@ -233,6 +276,19 @@ impl<'a> Found<'a> {
     }
 
     fn body(mut self, partial: Option<String>) -> Body {
+        let (found, what) = if self.query.files {
+            (self.files, "files")
+        } else {
+            (self.total, "matches")
+        };
+        if let Some(max) = self
+            .query
+            .max
+            .filter(|max| !self.query.count && found > *max)
+        {
+            self.text
+                .push_str(&format!("(--max {max}: first {max} of {found} {what})\n"));
+        }
         self.text.truncate(self.text.trim_end_matches('\n').len());
         Body {
             text: self.text,

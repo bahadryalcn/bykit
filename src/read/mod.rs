@@ -1484,8 +1484,8 @@ mod scan;
 pub(crate) use blocks::Block;
 pub(crate) use blocks::{enclosing_blocks, BlockAt};
 pub use many::{
-    expanded, is_name, is_pattern, matched, read_many, read_symbols, specs, unread_error, NOT_READ,
-    RANGE_BUDGET,
+    expanded, is_name, is_pattern, matched, read_many, read_symbols, specs, split_spec,
+    unread_error, NOT_READ, RANGE_BUDGET,
 };
 use outline::declarations;
 #[cfg(test)]

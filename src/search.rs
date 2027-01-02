@@ -3507,6 +3507,77 @@ fn try_rust_char_literal(text: &str, i: usize) -> Option<usize> {
     (text.as_bytes().get(after_ch) == Some(&b'\'')).then_some(after_ch + 1)
 }
 
+/// The end of a PostgreSQL dollar quote (`$$`, `$body$`) that opens at `i`.
+fn dollar_tag(bytes: &[u8], i: usize) -> Option<usize> {
+    if i > 0 && (is_ident_byte(bytes[i - 1]) || bytes[i - 1] == b'$') {
+        return None;
+    }
+    let name = bytes[i + 1..]
+        .iter()
+        .take_while(|b| is_ident_byte(**b) && **b != b'$')
+        .count();
+    let digit = bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+    (!digit && bytes.get(i + 1 + name) == Some(&b'$')).then_some(i + name + 2)
+}
+
+/// Whether the dollar quote at `i` holds code: the body after `AS` or `DO [LANGUAGE name]`.
+fn is_sql_body(text: &str, i: usize) -> bool {
+    let mut words = text[..i].split_ascii_whitespace().rev();
+    let mut is = |names: &[&str]| {
+        words
+            .next()
+            .is_some_and(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
+    };
+    if is(&["as", "do"]) {
+        return true;
+    }
+    // The name of the language was the last word.
+    is(&["language"]) && is(&["do"])
+}
+
+/// The end of a Ruby percent literal (`%q(...)`, `%w[...]`, `%(...)`) that starts at `i`.
+/// `a % b` and `a %b` stay operators.
+fn ruby_percent(text: &str, i: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let before = i.checked_sub(1).map(|at| bytes[at]);
+    if before.is_some_and(|b| is_ident_byte(b) || matches!(b, b')' | b']' | b'}' | b'"' | b'\'')) {
+        return None;
+    }
+    let typed = matches!(
+        bytes.get(i + 1),
+        Some(b'q' | b'Q' | b'w' | b'W' | b'i' | b'I' | b'r' | b'x' | b's')
+    );
+    let at = i + 1 + usize::from(typed);
+    let open = *bytes.get(at)?;
+    let close = match open {
+        b'(' => b')',
+        b'[' => b']',
+        b'{' => b'}',
+        b'<' => b'>',
+        b'|' | b'!' | b'/' => open,
+        b'-' | b'^' | b'~' | b'@' | b'+' | b'*' | b',' | b'.' | b':' | b';' if typed => open,
+        _ => return None,
+    };
+    let mut depth = 1;
+    let mut j = at + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'\\' {
+            j = skip_escape(text, j);
+            continue;
+        }
+        if bytes[j] == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(j + 1);
+            }
+        } else if bytes[j] == open {
+            depth += 1;
+        }
+        j += 1;
+    }
+    None
+}
+
 fn try_lua_long_bracket(bytes: &[u8], i: usize) -> Option<usize> {
     if bytes.get(i) != Some(&b'[') {
         return None;
@@ -3583,6 +3654,8 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
     let mut spans = Vec::new();
     let mut i = 0usize;
     let mut py = Vec::new();
+    // The tags of the open dollar quotes that hold SQL code.
+    let mut sql_bodies: Vec<&str> = Vec::new();
 
     while i < len {
         match lang {
@@ -3864,6 +3937,13 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                 b'\'' => {
                     i = quoted(text, &mut spans, i, i, b'\'', Quote::LINES);
                 }
+                b'%' => match ruby_percent(text, i) {
+                    Some(end) => {
+                        spans.push(i..end);
+                        i = end;
+                    }
+                    None => i += 1,
+                },
                 _ => i += 1,
             },
             CodeLang::Sql => match bytes[i] {
@@ -3879,6 +3959,28 @@ fn non_code_spans(text: &str, lang: CodeLang) -> Vec<std::ops::Range<usize>> {
                 }
                 b'\'' => {
                     i = quoted(text, &mut spans, i, i, b'\'', Quote::DOUBLED);
+                }
+                b'$' => {
+                    let Some(body) = dollar_tag(bytes, i) else {
+                        i += 1;
+                        continue;
+                    };
+                    let tag = &text[i..body];
+                    if sql_bodies.last() == Some(&tag) {
+                        sql_bodies.pop();
+                        i = body;
+                    } else if let Some(length) = text[body..].find(tag) {
+                        if is_sql_body(text, i) {
+                            sql_bodies.push(tag);
+                            i = body;
+                        } else {
+                            let end = body + length + tag.len();
+                            spans.push(i..end);
+                            i = end;
+                        }
+                    } else {
+                        i = body;
+                    }
                 }
                 b'"' => {
                     i = quoted(text, &mut spans, i, i, b'"', Quote::DOUBLED);
@@ -4546,6 +4648,49 @@ mod line_list_tests {
         assert!(doc
             .text
             .contains("SELECT bar, 'foo''s value', \"foo\" FROM bar WHERE x = 'foo';\n"));
+    }
+
+    #[test]
+    fn code_only_handles_dollar_quotes_and_percent_literals() {
+        let renamed = |src: &str, lang| {
+            let mut doc = Document::new(src.into());
+            let matcher = ReplaceMatcher::new("foo", "bar", false).unwrap();
+            let spans = non_code_spans(src, lang);
+            apply_to_doc(&mut doc, &matcher, "bar", false, false, 100, &spans).unwrap();
+            doc.text.to_string()
+        };
+        for (src, expected) in [
+            ("SELECT foo, $$foo$$, foo;", "SELECT bar, $$foo$$, bar;"),
+            ("SELECT $a$foo $$ foo$a$, foo;", "SELECT $a$foo $$ foo$a$, bar;"),
+            // The body of a function is code, and its strings are not.
+            (
+                "CREATE FUNCTION f() RETURNS int AS $$ SELECT foo, 'foo' $$ LANGUAGE sql; SELECT $$foo$$, foo;",
+                "CREATE FUNCTION f() RETURNS int AS $$ SELECT bar, 'foo' $$ LANGUAGE sql; SELECT $$foo$$, bar;",
+            ),
+            (
+                "DO LANGUAGE plpgsql $x$ BEGIN PERFORM foo($$foo$$); END $x$; SELECT foo",
+                "DO LANGUAGE plpgsql $x$ BEGIN PERFORM bar($$foo$$); END $x$; SELECT bar",
+            ),
+            ("SELECT foo WHERE a = $1 AND b = $2 AND foo", "SELECT bar WHERE a = $1 AND b = $2 AND bar"),
+            ("SELECT foo, $$foo", "SELECT bar, $$bar"),
+        ] {
+            assert_eq!(renamed(src, CodeLang::Sql), expected);
+        }
+        for (src, expected) in [
+            (
+                "foo = %q(foo (foo) \\) foo) + foo",
+                "bar = %q(foo (foo) \\) foo) + bar",
+            ),
+            ("foo = %w[foo é foo]; foo", "bar = %w[foo é foo]; bar"),
+            ("puts %(foo), %|foo|, foo", "puts %(foo), %|foo|, bar"),
+            (
+                "x = foo % foo; y = foo%(foo); z = 5 %foo",
+                "x = bar % bar; y = bar%(bar); z = 5 %bar",
+            ),
+            ("x = %q(foo", "x = %q(bar"),
+        ] {
+            assert_eq!(renamed(src, CodeLang::Ruby), expected);
+        }
     }
 
     #[test]

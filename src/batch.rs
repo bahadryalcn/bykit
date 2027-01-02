@@ -604,7 +604,7 @@ fn inspect_as_request(item: &Value) -> Option<Value> {
 fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String> {
     // Normal plans need neither a cloned map nor a second field validation.
     if let Ok(request) = Request::deserialize(item) {
-        return Ok(Step::Valid(request));
+        return Ok(Step::Valid(request.with_range()));
     }
     if let Some(request) = inspect_as_request(item) {
         return parse_mcp_item(&request);
@@ -637,7 +637,7 @@ fn parse_mcp_item(item: &serde_json::Value) -> std::result::Result<Step, String>
         })
     });
     match parsed {
-        Ok(request) => Ok(Step::Valid(request)),
+        Ok(request) => Ok(Step::Valid(request.with_range())),
         Err(error) => Ok(Step::Invalid {
             cmd,
             target: best_effort_target(cmd, obj),
@@ -694,7 +694,7 @@ impl<'de> Deserialize<'de> for PlanItem {
                     }
                 }
                 Request::deserialize(item)
-                    .map(PlanItem)
+                    .map(|request| PlanItem(request.with_range()))
                     .map_err(A::Error::custom)
             }
         }
@@ -987,6 +987,23 @@ impl Request {
             }
         }
         Ok(resolved)
+    }
+
+    /// `{"cmd":"read","path":"a.ts:10-20"}` is a read of these lines, as on the command line.
+    fn with_range(mut self) -> Self {
+        if let Self::Read {
+            path,
+            lines: lines @ None,
+            symbol: None,
+            at: None,
+            full: false,
+            outline: false,
+            ..
+        } = &mut self
+        {
+            (*path, *lines) = read::split_spec(path);
+        }
+        self
     }
 
     fn execute(&self, all: bool, compact_find: bool) -> Result<(Body, usize)> {
