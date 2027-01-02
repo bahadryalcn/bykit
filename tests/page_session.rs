@@ -714,6 +714,76 @@ fn a_page_has_focus_and_keys_take_modifiers() {
         let (code, text, _) = guard.page(&["--press", key]);
         assert_eq!(code, 2, "{text}");
     }
+
+    // Loading a page whose own script calls focus() fires its handler, and switching to a
+    // second tab does not break plain reads, actions, flows, or --eval focus on the first tab.
+    fs::write(
+        guard.dir.path().join("load.html"),
+        r#"<input id=q><button id=b>B</button><div id=out></div><script>
+            window.seen=[];
+            const mark=(tag)=>{seen.push(tag);out.textContent=seen.join(',');};
+            b.onfocus=()=>mark('b-focus');
+            q.onfocus=()=>mark('q-focus');
+            b.focus();
+        </script>"#,
+    )
+    .unwrap();
+    let load_url = format!(
+        "file:///{}",
+        guard
+            .dir
+            .path()
+            .join("load.html")
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    let (code, text, _) = guard.page(&[&load_url, "--text"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("b-focus"), "{text}");
+
+    // Bring another tab to the front so the default tab is now a background tab.
+    let (code, text, _) = guard.page(&["--tab", "other", &guard.url(), "--text"]);
+    assert_eq!(code, 0, "{text}");
+
+    // A plain read on the background default tab succeeds, and subsequent actions (--fill,
+    // --flow) and --eval still fire focus handlers on it.
+    let (code, text, _) = guard.page(&["--text"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("b-focus"), "{text}");
+
+    let (code, text, _) = guard.page(&["--fill", "#q=hi", "--text"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.lines()
+            .last()
+            .is_some_and(|line| line.ends_with(",q-focus")),
+        "{text}"
+    );
+
+    // Background the default tab again and verify --flow and --eval both fire focus handlers.
+    let (code, text, _) = guard.page(&["--tab", "other", "--eval", "document.hasFocus()"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("true"), "{text}");
+
+    let flow_path = guard.dir.path().join("focus-flow.json");
+    fs::write(&flow_path, r##"[{"click":"#b"}]"##).unwrap();
+    let (code, text, _) = guard.page(&["--flow", flow_path.to_str().unwrap(), "--text"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.lines()
+            .last()
+            .is_some_and(|line| line.ends_with(",b-focus")),
+        "{text}"
+    );
+
+    let (code, text, _) = guard.page(&["--tab", "other", "--eval", "document.hasFocus()"]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text, _) = guard.page(&[
+        "--eval",
+        "(q.blur(), q.focus(), JSON.stringify([document.hasFocus(), seen.at(-1)]))",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(r#"[true,"q-focus"]"#), "{text}");
 }
 
 /// Processes whose command line mentions `needle` (the profile path: browser and helpers).

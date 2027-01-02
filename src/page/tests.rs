@@ -697,6 +697,170 @@ fn errors_count_the_actions_before_them() {
     }
 }
 
+fn read_options(actions: &[Action]) -> Options<'_> {
+    Options {
+        url: None,
+        size: (800, 600),
+        theme: None,
+        text: None,
+        html: None,
+        extract: None,
+        annotate: None,
+        eval: None,
+        console: false,
+        actions,
+        summary: false,
+        wait_ms: 0,
+        wait_for: None,
+        timeout: Duration::from_secs(20),
+        tab: None,
+        tabs: false,
+        close_tab: None,
+        a11y: None,
+        a11y_changes: None,
+        interactive: None,
+        changes: false,
+        axe: None,
+        network: false,
+        evidence: None,
+        on_dialog: OnDialog::Dismiss,
+    }
+}
+
+#[test]
+fn plain_reads_skip_bring_to_front_round_trip() {
+    let head = json!(["Title", "http://example.invalid/", "Body"]);
+    let methods_of = |calls: &[Value]| -> Vec<String> {
+        calls
+            .iter()
+            .map(|call| call["method"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Default body read and explicit `--text` take 4 sequential calls on the tab, with no
+    // `Page.bringToFront`.
+    for text in [None, Some(None)] {
+        let head = head.clone();
+        let (mut tab, calls) = page_tab(20, move |step, call| {
+            (step == "check").then(|| vec![value(call, head.clone())])
+        });
+        let mut options = read_options(&[]);
+        options.text = text;
+        let output = read(&mut tab, &options, None, "", None).unwrap();
+        assert!(output.text.contains("Body"), "{}", output.text);
+        let called = methods_of(&all_calls(tab, calls));
+        assert_eq!(
+            called,
+            [
+                "Emulation.setDeviceMetricsOverride",
+                "Emulation.setEmulatedMedia",
+                "Runtime.evaluate",
+                "Page.getNavigationHistory",
+            ]
+        );
+    }
+
+    // Console-only and HTML-only reads also omit `Page.bringToFront`.
+    let head_pair = json!(["Title", "http://example.invalid/"]);
+    let (mut tab, calls) = page_tab(20, move |step, call| {
+        (step == "check").then(|| vec![value(call, head_pair.clone())])
+    });
+    let mut options = read_options(&[]);
+    options.console = true;
+    read(&mut tab, &options, None, "", None).unwrap();
+    let called = methods_of(&all_calls(tab, calls));
+    assert!(
+        !called.iter().any(|m| m == "Page.bringToFront"),
+        "{called:?}"
+    );
+}
+
+#[test]
+fn navigation_actions_and_scripts_bring_tab_to_front_in_tab_setup() {
+    let methods_of = |calls: &[Value]| -> Vec<String> {
+        calls
+            .iter()
+            .map(|call| call["method"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Navigation brings the tab to front before `Page.navigate`, so load scripts have focus.
+    let (mut tab, calls) = page_tab(20, |step, call| match step {
+        "Page.navigate" => Some(vec![
+            result(call, json!({"loaderId": "L1"})),
+            json!({"method": "Page.loadEventFired"}),
+        ]),
+        "check" => Some(vec![value(
+            call,
+            json!(["Title", "http://example.invalid/", "Body"]),
+        )]),
+        _ => None,
+    });
+    let mut options = read_options(&[]);
+    options.url = Some("http://example.invalid/");
+    read(&mut tab, &options, None, "", None).unwrap();
+    let called = methods_of(&all_calls(tab, calls));
+    let front = called.iter().position(|m| m == "Page.bringToFront");
+    let nav = called.iter().position(|m| m == "Page.navigate");
+    assert!(front.is_some() && front < nav, "{called:?}");
+
+    // Actions (`--click`, `--fill`, `--press`, `--flow`), `--eval`, and `--axe` all require
+    // `Page.bringToFront` in `tab_setup`, and any error from it keeps phase `tab_setup`.
+    let action_cases: Vec<Vec<Action>> = vec![
+        vec![Action::Click("#b".into())],
+        vec![Action::Fill("#q".into(), "v".into())],
+        vec![Action::Press("Tab".into())],
+        vec![Action::Flow(Box::new(Action::Click("#b".into())))],
+    ];
+    for actions in &action_cases {
+        let (mut tab, calls) = page_tab(20, |step, call| {
+            let refused = json!({"id": call["id"], "error": {"message": "no"}});
+            (step == "Page.bringToFront").then(|| vec![refused])
+        });
+        let options = read_options(actions);
+        let error = read(&mut tab, &options, None, "", None).unwrap_err();
+        assert_eq!(error.phase, Some("tab_setup"), "{}", error.message);
+        let expected = if matches!(actions.first(), Some(Action::Flow(_))) {
+            "flow: browser operation failed"
+        } else {
+            "Page.bringToFront: no"
+        };
+        assert_eq!(error.message, expected);
+        let called = methods_of(&all_calls(tab, calls));
+        assert_eq!(
+            called,
+            [
+                "Emulation.setDeviceMetricsOverride",
+                "Emulation.setEmulatedMedia",
+                "Page.bringToFront",
+                "Page.getNavigationHistory",
+            ]
+        );
+    }
+
+    for (eval, axe) in [(Some("1"), None), (None, Some(Path::new("axe.js")))] {
+        let (mut tab, calls) = page_tab(20, |step, call| {
+            let refused = json!({"id": call["id"], "error": {"message": "no"}});
+            (step == "Page.bringToFront").then(|| vec![refused])
+        });
+        let mut options = read_options(&[]);
+        options.eval = eval;
+        options.axe = axe;
+        let error = read(&mut tab, &options, None, "", None).unwrap_err();
+        assert_eq!(error.phase, Some("tab_setup"), "{}", error.message);
+        assert_eq!(error.message, "Page.bringToFront: no");
+        let called = methods_of(&all_calls(tab, calls));
+        assert!(
+            called.iter().any(|m| m == "Page.bringToFront"),
+            "{called:?}"
+        );
+        assert!(
+            !called.iter().any(|m| m == "Runtime.evaluate"),
+            "{called:?}"
+        );
+    }
+}
+
 #[test]
 fn a_select_is_changed_once() {
     // The option is missing for a moment. The first attempt changed nothing.

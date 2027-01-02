@@ -48,6 +48,14 @@ pub struct Options<'a> {
     pub on_dialog: OnDialog,
 }
 
+impl Options<'_> {
+    /// Whether this call navigates, acts, or runs a page script that can observe focus.
+    /// Plain reads skip `Page.bringToFront` to avoid an extra round trip and macOS activation cost.
+    fn needs_focus(&self) -> bool {
+        self.url.is_some() || !self.actions.is_empty() || self.eval.is_some() || self.axe.is_some()
+    }
+}
+
 pub struct Extraction<'a> {
     pub selector: &'a str,
     pub budget: Option<usize>,
@@ -762,9 +770,11 @@ fn read_sections(
     let is_flow = redactor.is_some();
     tab.emulate(options.size, options.theme, false)
         .map_err(|e| e.in_phase("tab_setup"))?;
-    // In a background tab, a script's focus() changes activeElement without firing handlers.
-    tab.call("Page.bringToFront", json!({}))
-        .map_err(|e| e.in_phase("tab_setup"))?;
+    if options.needs_focus() {
+        // In a background tab, a script's focus() changes activeElement without firing handlers.
+        tab.call("Page.bringToFront", json!({}))
+            .map_err(|e| e.in_phase("tab_setup"))?;
+    }
     if options.console {
         let mut console = Console::new(since, options.network || is_flow);
         console.flow_values = redactor.cloned().unwrap_or_default();
