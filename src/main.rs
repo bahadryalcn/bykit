@@ -260,6 +260,11 @@ impl Cli {
             }
         } else if matches!(cli.command, Command::Hook { .. }) {
             cli.all = false;
+        } else if let Command::Page(ref mut page) = cli.command {
+            page.argv = args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
         }
         Ok(cli)
     }
@@ -1085,6 +1090,10 @@ struct PageArgs {
     /// Seconds before the browser is killed
     #[arg(long, default_value_t = 30)]
     timeout: u64,
+    /// The whole command line: Clap keeps no order between different flags. Not the one of
+    /// the process, which in a worker serves many calls.
+    #[arg(skip)]
+    argv: Vec<String>,
 }
 
 #[derive(Args)]
@@ -1586,7 +1595,7 @@ fn run(
                 }
                 actions
             } else {
-                page::actions_from_args(std::env::args().skip(1))?
+                page::actions_from_args(args.argv.iter().skip(1).cloned())?
             };
             if a11y_changes.is_some() && actions.is_empty() {
                 return Err(input(

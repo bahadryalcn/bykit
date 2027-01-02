@@ -5,26 +5,43 @@ use super::*;
 const FLAG: &str = "--click-role";
 const BEFORE: &str = " before the click was sent";
 const AFTER: &str = " after its script was sent, which can still take effect";
+/// Clicks the element `e`. Only HTML elements have a `click()`. Any other element, such as a
+/// bar of an SVG chart, gets the same event, at its middle.
+macro_rules! click_js {
+    () => {
+        "if(typeof e.click==='function')e.click();\
+         else{const r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('click',\
+         {view:window,bubbles:true,cancelable:true,composed:true,\
+         clientX:r.x+r.width/2,clientY:r.y+r.height/2}))}"
+    };
+}
+pub(super) const CLICK_JS: &str = click_js!();
 /// Like the script of `--click`. Only `ok` means that it can have changed something.
-const CLICK: &str = "function(){if(!this.isConnected)return 'missing';\
-    if(typeof this.click!=='function')return 'no-click';\
-    this.scrollIntoView({block:'nearest'});this.focus();this.click();return 'ok'}";
+const CLICK: &str = concat!(
+    "function(){const e=this;if(!e.isConnected)return 'missing';\
+     e.scrollIntoView({block:'nearest'});e.focus?.();",
+    click_js!(),
+    "return 'ok'}"
+);
 
 // A reference is tied to the original element. Focus handlers can remove it
 // or disable it, and a failed check must not trigger a second lookup.
-const CLICK_REF: &str = r#"function(){
+const CLICK_REF: &str = concat!(
+    r#"function(){
+ const e=this;
  const check=()=>{
   if(!this.isConnected||this.ownerDocument!==document||self!==top)return 'missing';
-  if(this.closest(':disabled,[aria-disabled="true" i]'))return 'disabled';
-  if(typeof this.click!=='function')return 'no-click'};
+  if(this.closest(':disabled,[aria-disabled="true" i]'))return 'disabled'};
  let problem=check();
  if(problem)return problem;
  this.scrollIntoView({block:'nearest'});
- this.focus();
+ this.focus?.();
  problem=check();
  if(problem)return problem;
- this.click();
- return 'ok'}"#;
+ "#,
+    click_js!(),
+    "return 'ok'}"
+);
 
 pub fn run(tab: &mut Tab, role: &str, name: &str) -> Result<()> {
     let target = a11y::show_target(role, name);
@@ -159,10 +176,6 @@ pub(super) fn click(tab: &mut Tab, flag: &str, target: &str, object: &str) -> Re
         Some("ok") => return Ok(true),
         Some("missing") => return Ok(false),
         Some("disabled") => ("refused", "the element is disabled".into()),
-        Some("no-click") => (
-            "refused",
-            "the element has no click() (use --real-click CSS)".into(),
-        ),
         _ => (
             "browser",
             format!("failed{AFTER}: unexpected answer from the page"),

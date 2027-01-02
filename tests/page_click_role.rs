@@ -255,6 +255,8 @@ const PAGE: &str = r#"
 <p>Only text</p>
 <label>Password <input type=password value=SECRET></label>
 <div id=open></div><div id=closed></div>
+<svg width=100 height=50><rect id=bar role=button aria-label=Bar width=40 height=30
+  onclick="say('bar ' + (this === document.elementFromPoint(event.clientX, event.clientY)))" /></svg>
 <iframe title=Frame srcdoc="<button>Framed</button>"></iframe>
 <script>
   for (const mode of ['open', 'closed']) {
@@ -298,6 +300,17 @@ fn the_only_element_with_the_role_and_name_is_clicked() {
         "log.join()",
     ]);
     assert_eq!(last(&text), "save true,quoted,open,closed,added", "{text}");
+
+    // An SVG element has no click() of its own.
+    let text = guard.ok(&[
+        "--click",
+        "#bar",
+        "--click-role",
+        "button=Bar",
+        "--eval",
+        "log.slice(-2).join()",
+    ]);
+    assert_eq!(last(&text), "bar true,bar true", "{text}");
 
     for (flags, outcome, result) in [
         (&[][..], "dismissed", "false"),

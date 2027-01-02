@@ -2870,9 +2870,9 @@ current page) and before `--wait-for` and `--wait`. Each action first waits, lik
     the tag with its id, or else its first class, the states, and the closest named node
     around it, such as `button#save disabled, in dialog "Settings"`, but never a value.
   - A match that is not an element (text, the page itself or content from CSS) is refused:
-    `the match is not an element (use --click CSS)`. So is an element without a `click()`
-    method, such as one in an SVG: `the element has no click() (use --real-click CSS)`. As
-    with `--click`, a click on a disabled control succeeds but does nothing.
+    `the match is not an element (use --click CSS)`. As with
+    `--click`, an element without a `click()` method, such as one in an SVG, gets a `click`
+    event at its middle instead, and a click on a disabled control succeeds but does nothing.
   - The click goes to the DOM node that was found, so it never goes to another node that
     took its place. The main frame's `loaderId` must be the same before the tree is read and
     after the node is found, as a new page can use the same node ids. The click script first
@@ -3706,7 +3706,9 @@ Wait for the full response line before sending the next request.
 {"args":["read","README.md","--lines","1:5"]}
 ```
 
-The first argument must be `read`, `find`, `symbol`, `json`, `diff` or `sql`.
+The first argument must be `read`, `find`, `symbol`, `json`, `diff`, `sql`, `page` or `shot`.
+`page` and `shot` need `--session`, and `page --flow` is not available. They work as in the
+CLI, also on files (`shot --out`). The browser of a session stays when the worker ends.
 SQL supports table listing, `--schema`, `--discover`, `--profile`, `--inspect` and read-only statements starting
 with `SELECT`, `WITH` or `VALUES`. Each request opens a fresh connection and
 passes the ordinary read-only checks. Use the CLI for `PRAGMA` and batch plans.

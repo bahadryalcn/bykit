@@ -1101,7 +1101,8 @@ fn click(tab: &mut Tab, selector: &str) -> Result<()> {
         format!(
             "(()=>{{const e=document.querySelector({quoted});if(!e)return 'missing';\
              if(!{commit})return 'found';\
-             e.scrollIntoView({{block:'nearest'}});e.focus();e.click();return 'ok'}})()"
+             e.scrollIntoView({{block:'nearest'}});e.focus?.();{};return 'ok'}})()",
+            click_role::CLICK_JS
         )
     };
     change(tab, "--click", selector, "the click", script)?;

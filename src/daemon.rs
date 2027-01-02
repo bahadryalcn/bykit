@@ -52,7 +52,7 @@ pub(super) fn entry() -> Option<ExitCode> {
     ) && args.next().is_none()
     {
         output::print(&format!(
-            "{USAGE}\n\n  --ready           Emit {{\"ready\":1}} before accepting requests\n  --idle-seconds N  Stop after N idle seconds (1..3600, default 600)\n  --memory-mib N    Recycle after a reply if resident memory exceeds N MiB (1..65536, default 32)\n\nSend one JSON line at a time, e.g. {{\"args\":[\"read\",\"README.md\"]}}.\nSupported read-only commands: read, find, symbol, json, diff, sql (tables, schema, discover, inspect, profile, SELECT, WITH, VALUES).\nIf a reply contains \"recycle\":true, start a new worker for the next request."
+            "{USAGE}\n\n  --ready           Emit {{\"ready\":1}} before accepting requests\n  --idle-seconds N  Stop after N idle seconds (1..3600, default 600)\n  --memory-mib N    Recycle after a reply if resident memory exceeds N MiB (1..65536, default 32)\n\nSend one JSON line at a time, e.g. {{\"args\":[\"read\",\"README.md\"]}}.\nSupported read-only commands: read, find, symbol, json, diff, sql (tables, schema, discover, inspect, profile, SELECT, WITH, VALUES).\nAlso page (without --flow) and shot, both with --session.\nIf a reply contains \"recycle\":true, start a new worker for the next request."
         ), 0);
         return Some(ExitCode::SUCCESS);
     }
@@ -233,7 +233,9 @@ fn dispatch(line: &[u8]) -> Reply {
         return Reply::reject("arguments must not contain NUL");
     }
     let name = match args.first().map(String::as_str) {
-        Some(name @ ("read" | "find" | "symbol" | "diff" | "json" | "sql")) => name,
+        Some(name @ ("read" | "find" | "symbol" | "diff" | "json" | "sql" | "page" | "shot")) => {
+            name
+        }
         _ => return Reply::reject("command is not supported by the worker"),
     };
     let mut argv = Vec::with_capacity(args.len() + 1);
@@ -288,6 +290,9 @@ fn allowed_command(command: &Command) -> bool {
     match command {
         Command::Read(args) => !args.changes,
         Command::Find(_) | Command::Symbol { .. } | Command::Diff(_) => true,
+        // The browser of a session outlives this process, as it does a CLI call.
+        Command::Page(args) => args.session.is_some() && args.flow.is_none(),
+        Command::Shot(args) => args.session.is_some(),
         // PRAGMAs can change process-wide settings during prepare. Restrict the
         // entry point here; sql::run still checks the statement and its tail.
         Command::Sql {

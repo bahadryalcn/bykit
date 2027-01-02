@@ -576,6 +576,60 @@ fn actions_and_screenshot_share_session() {
     assert!(text.contains(&format!("session {}", guard.name)), "{text}");
 }
 
+/// Many calls of one page share a process, and the browser stays when it ends.
+#[cfg(feature = "daemon")]
+#[test]
+fn a_worker_runs_page_and_shot_calls_of_a_session() {
+    use std::io::{BufRead, BufReader, Write};
+    if !browser_available() {
+        return;
+    }
+    let guard = Guard::new("worker");
+    let mut child = bykit(&guard.state())
+        .args(["daemon", "--stdio", "--memory-mib", "1024"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut request = |args: &[&str]| {
+        writeln!(input, "{}", serde_json::json!({ "args": args })).unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(&replies.next().unwrap().unwrap()).unwrap();
+        assert!(reply.get("rejected").is_none(), "{reply}");
+        (
+            reply["code"].as_i64().unwrap(),
+            format!("{}{}", reply["stdout"], reply["stderr"]),
+        )
+    };
+    let session = ["page", "--session", &guard.name];
+    let (code, text) = request(&[&session[..], &[&guard.url(), "--click", "#go"]].concat());
+    assert_eq!(code, 0, "{text}");
+    let png = guard.dir.path().join("worker.png");
+    let shot = [
+        "shot",
+        "--session",
+        &guard.name,
+        "--out",
+        png.to_str().unwrap(),
+    ];
+    let (code, text) = request(&shot);
+    assert_eq!(code, 0, "{text}");
+    assert!(png.is_file());
+    // A failed call ends neither the worker nor the page.
+    let missing = ["--click", "#missing", "--timeout", "1"];
+    let (code, text) = request(&[&session[..], &missing].concat());
+    assert_eq!(code, 1, "{text}");
+    drop(input);
+    assert!(ends_within(&mut child, 10));
+
+    let (code, text, _) = guard.page(&["--eval", "window.hits"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.trim_end().ends_with("\n1"), "{text}");
+}
+
 #[test]
 fn enter_submits_form() {
     if !browser_available() {

@@ -273,6 +273,9 @@ fn rejects_bad_frames_and_forbidden_variants_then_recovers() {
         &["json", "data.json", "--delete", "key"],
         &["json", "data.json", "--set-each", "-"],
         &["json", "-"],
+        &["page", "http://127.0.0.1:1/secret"],
+        &["page", "--session", "a", "--flow", "secret"],
+        &["shot", "secret.png"],
     ];
     for args in forbidden {
         rejected(worker.request(args));
