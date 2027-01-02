@@ -2921,20 +2921,9 @@ fn log_evidence_reader(
     // the scan before the next distinct failure. Only compare whole states: two clipped
     // excerpts can be identical with different details outside the window.
     let mut groups = std::collections::HashMap::<String, usize>::new();
-    let mut windowed = 0;
-    // `line` is the whole line, where it is in memory.
-    let mut record = |number, mut hit: Entry, line: Option<&str>| {
-        if hit.tier.is_none() {
+    let mut record = |number, hit: Entry| {
+        if hit.tier.is_none() || pattern.is_some_and(|p| !p.is_match(&hit.text)) {
             return false;
-        }
-        if let Some(pattern) = pattern.filter(|p| !p.is_match(&hit.text)) {
-            // The pattern can match outside the part that prints: show that part, once.
-            let found = line.and_then(|line| Some((line, pattern.find(line)?)));
-            let Some((line, found)) = found.filter(|_| windowed != number) else {
-                return false;
-            };
-            windowed = number;
-            hit.text = around(line, found.end(), false).0;
         }
         if compact && !hit.text.starts_with('…') && hit.text.chars().nth(LINE_CHARS - 1).is_none()
         {
@@ -3001,8 +2990,8 @@ fn log_evidence_reader(
                         .map_or(bytes.len(), |rel| match_at + rel);
                     let line = &text[line_start..line_end];
                     let mut scan = LineScan::new("", false);
-                    for hit in scan.push(line, true) {
-                        if record(number, hit, Some(line)) {
+                    for hit in with_late_match(scan.push(line, true), line, pattern) {
+                        if record(number, hit) {
                             return Ok(());
                         }
                     }
@@ -3025,25 +3014,49 @@ fn log_evidence_reader(
         number += 1;
         let mut scan = LineScan::new("", false);
         let mut piece = start;
-        let mut pieces = 0;
+        let whole = rest.is_none();
         loop {
             let stripped = strip_ansi_into(&piece, &mut stripped_buf);
-            let whole = (pieces == 0 && rest.is_none()).then_some(stripped);
-            for hit in scan.push(stripped, rest.is_none()) {
-                if record(number, hit, whole) {
+            let mut hits = scan.push(stripped, rest.is_none());
+            if whole {
+                hits = with_late_match(hits, stripped, pattern);
+            }
+            for hit in hits {
+                if record(number, hit) {
                     return Ok(());
                 }
             }
             let Some(held) = &mut rest else { break };
             let (next, more) = next_piece(input, held)?;
             piece = next;
-            pieces += 1;
             if !more {
                 rest = None;
             }
         }
     }
     Ok(())
+}
+
+/// The hits of a whole line. If the pattern matches none of their texts but the line itself,
+/// outside the parts that print, the part around this match takes their place.
+fn with_late_match(hits: Vec<Entry>, line: &str, pattern: Option<&regex::Regex>) -> Vec<Entry> {
+    let Some(pattern) = pattern.filter(|p| !hits.iter().any(|hit| p.is_match(&hit.text))) else {
+        return hits;
+    };
+    let Some(tier) = hits.first().and_then(|hit| hit.tier) else {
+        return hits;
+    };
+    let late = line
+        .split('\r')
+        .find_map(|state| Some(around(state, pattern.find(state)?.end(), false).0))
+        .filter(|text| pattern.is_match(text));
+    late.map_or(hits, |text| {
+        vec![Entry {
+            tier: Some(tier),
+            text,
+            later: false,
+        }]
+    })
 }
 
 /// Where a character or escape sequence starts that `bytes` has only the first part of, or else
