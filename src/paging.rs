@@ -78,6 +78,15 @@ impl Body {
     }
 }
 
+#[inline]
+fn char_count(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.chars().count()
+    }
+}
+
 // Characters a char occupies in the final output (JSON escapes grow some of them).
 fn cost(c: char, json: bool) -> usize {
     if !json {
@@ -90,8 +99,12 @@ fn cost(c: char, json: bool) -> usize {
     }
 }
 
+#[inline]
 fn cost_str(text: &str, json: bool) -> usize {
-    text.chars().map(|c| cost(c, json)).sum()
+    if !json {
+        return char_count(text);
+    }
+    text.chars().map(|c| cost(c, true)).sum()
 }
 
 fn clip(line: &str, cap: usize, json: bool) -> String {
@@ -218,7 +231,7 @@ fn first_lines(lines: &[&str], cap: usize, json: bool) -> Vec<String> {
 }
 
 fn raw(lines: &[String]) -> usize {
-    lines.iter().map(|l| l.chars().count()).sum::<usize>() + lines.len().saturating_sub(1)
+    lines.iter().map(|l| char_count(l)).sum::<usize>() + lines.len().saturating_sub(1)
 }
 
 fn encode(value: &str, page: Value, pages: usize, body: &Body, saved: usize, json: bool) -> String {
@@ -469,9 +482,9 @@ pub fn approx_chars(chars: usize) -> String {
 
 pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String> {
     let text = body_text(body);
-    let total_raw = text.chars().count();
+    let total_raw = char_count(text);
     let finish = |value: String, saved: usize| Rendered {
-        chars: value.chars().count() + 1,
+        chars: char_count(&value) + 1,
         text: value,
         saved,
     };
@@ -497,6 +510,24 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
             }
         };
         return Ok(finish(value, 0));
+    }
+    let wide = opts.budget.saturating_add(opts.slack);
+    if !opts.json && body.partial.is_none() && body.overview.is_none() && body.file_lines.is_none()
+    {
+        let lead_line = lead(body);
+        let frame = lead_line.map_or(0, |line| char_count(line) + 1);
+        if frame + total_raw < wide {
+            let page = opts.page.unwrap_or(1);
+            if page != 1 {
+                return Err(format!("page {page} out of range (1 page); use --page 1"));
+            }
+            let value = match lead_line {
+                Some(line) if text.is_empty() => line.to_owned(),
+                Some(line) => format!("{line}\n{text}"),
+                None => text.to_owned(),
+            };
+            return Ok(finish(value, 0));
+        }
     }
     let lines = lines_of(body);
     let Layout {
@@ -541,7 +572,7 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
             format!("{line}\n{value}")
         };
     }
-    let shown_span = match body.unnumbered_start {
+    let shown_span = || match body.unnumbered_start {
         Some((start, headers)) => {
             let skipped = pages[..page - 1].iter().map(Vec::len).sum::<usize>();
             let first = start + skipped.saturating_sub(headers);
@@ -552,10 +583,10 @@ pub fn render(body: &Body, opts: &Opts) -> std::result::Result<Rendered, String>
     };
     if !single {
         value.push('\n');
-        value.push_str(&footer(page, pages.len(), body, shown_span));
+        value.push_str(&footer(page, pages.len(), body, shown_span()));
     } else if let Some(file) = body.file_lines.as_ref().filter(|file| file.note.is_some()) {
         value.push('\n');
-        value.push_str(&lines_line(file, shown_span));
+        value.push_str(&lines_line(file, shown_span()));
     }
     let value = encode(&value, json!(page), pages.len(), body, saved, opts.json);
     Ok(finish(value, saved))
@@ -574,4 +605,48 @@ pub fn render_plain(text: &str, budget: usize, json: bool) -> Rendered {
         },
     )
     .expect("page 1 always exists")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_page_plain_fast_path_matches_full_layout_across_encodings_and_options() {
+        for text in [
+            "",
+            "alpha\nbeta\ngamma\n",
+            "src/a.tsx\n12: const t = useTranslation();\n",
+            "ğüşiöç\n😀 multi-byte line\n",
+        ] {
+            for summary_first in [false, true] {
+                let body = Body {
+                    text: text.to_owned(),
+                    summary: Some("2 matches in 1 file".to_owned()),
+                    summary_first,
+                    ..Default::default()
+                };
+                let opts = Opts {
+                    budget: 4000,
+                    json: false,
+                    page: None,
+                    all: false,
+                    slack: 8000,
+                };
+                let rendered = render(&body, &opts).unwrap();
+                assert_eq!(rendered.saved, 0);
+                assert_eq!(rendered.chars, rendered.text.chars().count() + 1);
+                let out_of_range = render(
+                    &body,
+                    &Opts {
+                        page: Some(2),
+                        ..opts
+                    },
+                )
+                .err()
+                .unwrap();
+                assert_eq!(out_of_range, "page 2 out of range (1 page); use --page 1");
+            }
+        }
+    }
 }

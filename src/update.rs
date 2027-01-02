@@ -89,6 +89,9 @@ pub fn background() {
         }
     }
     let Ok(file) = auto_file() else { return };
+    if crate::config::absent(&file) {
+        return;
+    }
     let due = fs::metadata(&file)
         .and_then(|meta| meta.modified())
         .is_ok_and(|at| {

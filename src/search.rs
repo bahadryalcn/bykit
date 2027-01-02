@@ -249,7 +249,7 @@ impl WalkPlan {
         // has started and woken its workers. Windows benefits from concurrent I/O
         // even for small trees.
         match index.len() {
-            1_024..=32_768 if cfg!(windows) => 4,
+            1_024..=32_768 if cfg!(windows) => 3,
             1_024..=32_768 => 1,
             2_097_152.. if cfg!(windows) && scan_contents => 16,
             _ => limit,
@@ -754,14 +754,14 @@ pub(crate) fn index_of(
 /// (`--all` and single-page results never call the closure).
 fn lazy_index_of(
     counted: Vec<(String, usize)>,
-    head: String,
+    head: impl Fn() -> String + 'static,
     files: bool,
     lines: bool,
 ) -> Box<dyn Fn(usize) -> String> {
-    let root = OnceCell::new();
+    let cached = OnceCell::new();
     Box::new(move |room| {
-        let root = root.get_or_init(|| tree(&counted, lines));
-        index(root, &head, files, lines, room)
+        let (root, head) = cached.get_or_init(|| (tree(&counted, lines), head()));
+        index(root, head, files, lines, room)
     })
 }
 
@@ -1330,6 +1330,9 @@ pub fn broken_choice(pattern: &str) -> Option<Vec<String>> {
 
 /// Whether `pattern` cannot be parsed, for another reason than a feature that is missing here.
 fn broken(pattern: &str) -> bool {
+    if fast::is_plain_literal(pattern) {
+        return false;
+    }
     use regex_syntax::ast::{parse::Parser, ErrorKind};
     match Parser::new().parse(pattern) {
         Err(error) => !matches!(
@@ -2112,6 +2115,8 @@ fn scan_files(
     if !listed {
         let started = Instant::now();
         let until = deadline.map(|limit| limit / 4);
+        let batch_clock = until.is_some_and(|u| u >= Duration::from_millis(100));
+        let walk_timed_out = AtomicBool::new(false);
         // What the walk spends on searching, the scan below no longer has.
         deadline = deadline.map(|limit| limit - limit / 4);
         let met = collect_walk_with_len(
@@ -2121,13 +2126,23 @@ fn scan_files(
             plan.search_workers(true),
             || {
                 let mut state = WorkerState::default();
-                let (search_file, include, skipped) = (&search_file, &include, &skipped);
+                let mut seen = 0u32;
+                let (search_file, include, skipped, walk_timed_out) =
+                    (&search_file, &include, &skipped, &walk_timed_out);
                 move |path: &Path, size_hint: Option<u64>| {
                     if !include(path) {
                         return Ok(None);
                     }
-                    if until.is_some_and(|until| started.elapsed() >= until) {
-                        return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
+                    if let Some(until) = until {
+                        if walk_timed_out.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
+                        }
+                        let check = !batch_clock || (seen & 31 == 0);
+                        seen = seen.wrapping_add(1);
+                        if check && started.elapsed() >= until {
+                            walk_timed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return Ok(Some(Met::Left(path.to_path_buf(), size_hint)));
+                        }
                     }
                     Ok(search_file(&mut state, skipped, path, size_hint)?.map(Met::Hit))
                 }
@@ -2579,7 +2594,7 @@ pub(crate) fn mcp_search(
     };
 
     if !effective_query.files {
-        let body = search_view_filtered(&effective_query, false, None, include)?;
+        let body = search_view_filtered(&effective_query, false, None, 0, include)?;
         if matches_every_line(query) && body.text.len() > MATCH_ALL_CHARS {
             let mut list = mcp_search(
                 &Query {
@@ -2604,7 +2619,7 @@ pub(crate) fn mcp_search(
     }
 
     if !auto_paginate && page.is_none() {
-        let body = search_view_filtered(&effective_query, false, None, include)?;
+        let body = search_view_filtered(&effective_query, false, None, 0, include)?;
         return Ok(McpSearch { body, saved: 0 });
     }
 
@@ -2788,6 +2803,10 @@ pub fn search(query: &Query) -> Result<Body> {
     search_view(query, false)
 }
 
+pub fn search_with_limit(query: &Query, single_limit: usize) -> Result<Body> {
+    search_view_filtered(query, false, None, single_limit, |_| true)
+}
+
 pub fn search_enclosing(query: &Query) -> Result<Body> {
     search_view(query, true)
 }
@@ -2795,8 +2814,19 @@ pub fn search_enclosing(query: &Query) -> Result<Body> {
 /// As `search`, but a name with few matches, one of them its declaration, comes with the
 /// declarations around the matches: an agent reads them in its next call anyway, and that
 /// call sends the whole conversation again. They never take more than a page of `budget`.
+#[allow(dead_code)]
 pub fn search_name(query: &Query, budget: usize) -> Result<Body> {
-    search_view_filtered(query, false, Some(budget.min(NAME_CHARS)), |_| true)
+    search_name_with_limit(query, budget, 0)
+}
+
+pub fn search_name_with_limit(query: &Query, budget: usize, single_limit: usize) -> Result<Body> {
+    search_view_filtered(
+        query,
+        false,
+        Some(budget.min(NAME_CHARS)),
+        single_limit,
+        |_| true,
+    )
 }
 
 /// Most matches and characters of a `search_name` answer with declarations.
@@ -2842,13 +2872,14 @@ fn declared(
 }
 
 fn search_view(query: &Query, enclosing: bool) -> Result<Body> {
-    search_view_filtered(query, enclosing, None, |_| true)
+    search_view_filtered(query, enclosing, None, 0, |_| true)
 }
 
 fn search_view_filtered(
     query: &Query,
     enclosing: bool,
     name: Option<usize>,
+    single_limit: usize,
     include: impl Fn(&Path) -> bool + Sync,
 ) -> Result<Body> {
     let &Query {
@@ -2908,7 +2939,7 @@ fn search_view_filtered(
     };
     // --all never consults the page index or repeats headings at page boundaries.
     let paged = deadline.is_some();
-    let mut counted = Vec::new();
+    let mut spans: Vec<(usize, usize, usize, bool)> = Vec::new();
     let mut heads = BTreeSet::new();
     let mut units = Vec::new();
     let mut partial = Vec::new();
@@ -2960,27 +2991,33 @@ fn search_view_filtered(
         .and_then(|room| declared(query.pattern, &hits, cwd.as_deref(), chars, room))
         .map(Vec::into_iter);
     for hit in hits {
+        if !count && hit.binary && hit.shown.is_empty() {
+            text.push_str(BINARY);
+            let name_start = text.len();
+            push_display_path(&mut text, &hit.path, cwd.as_deref());
+            let name_end = text.len();
+            if paged && !strict {
+                spans.push((name_start, name_end, hit.matches, false));
+            }
+            text.push_str(" matches\n");
+            lines += 1;
+            continue;
+        }
         let name_start = text.len();
         push_display_path(&mut text, &hit.path, cwd.as_deref());
         let name_end = text.len();
-        let name = &text[name_start..name_end];
-        if paged && !strict {
-            counted.push((name.to_owned(), hit.matches));
-        }
         if count {
+            if paged && !strict {
+                spans.push((name_start, name_end, hit.matches, false));
+            }
             text.push_str(": ");
             push_usize(&mut text, hit.matches);
             text.push('\n');
             continue;
         }
-        if hit.binary && hit.shown.is_empty() {
-            text.insert_str(name_start, BINARY);
-            text.push_str(" matches\n");
-            lines += 1;
-            continue;
-        }
-        if paged && !files {
-            heads.insert(name.to_owned());
+        let is_head = paged && !files;
+        if (paged && !strict) || is_head {
+            spans.push((name_start, name_end, hit.matches, is_head));
         }
         text.push('\n');
         lines += 1;
@@ -3036,14 +3073,52 @@ fn search_view_filtered(
     }
     // Strip only the separator we added, preserving any trailing empty line.
     text.pop();
-    let index = (!counted.is_empty()).then(|| {
-        let chars = char_len(&text);
-        let head = format!(
-            "{summary}, {} with --all",
-            crate::paging::approx_chars(chars)
-        );
-        lazy_index_of(counted, head, files, !files && !count)
-    });
+    let total_chars = char_len(&text);
+    let fits_single = single_limit > 0 && partial.is_empty() && total_chars < single_limit;
+    let index = if fits_single {
+        let mut only_head = None;
+        let mut head_count = 0usize;
+        for &(start, end, _, is_head) in &spans {
+            if is_head {
+                head_count += 1;
+                if head_count > 1 {
+                    break;
+                }
+                only_head = Some(start..end);
+            }
+        }
+        if head_count == 1 {
+            if let Some(range) = only_head {
+                heads.insert(text[range].to_owned());
+            }
+        }
+        None
+    } else {
+        let mut counted = Vec::with_capacity(if paged && !strict { spans.len() } else { 0 });
+        for (start, end, matches, is_head) in spans {
+            let name = &text[start..end];
+            if paged && !strict {
+                counted.push((name.to_owned(), matches));
+            }
+            if is_head {
+                heads.insert(name.to_owned());
+            }
+        }
+        (!counted.is_empty()).then(|| {
+            let summary_for_index = summary.clone();
+            lazy_index_of(
+                counted,
+                move || {
+                    format!(
+                        "{summary_for_index}, {} with --all",
+                        crate::paging::approx_chars(total_chars)
+                    )
+                },
+                files,
+                !files && !count,
+            )
+        })
+    };
     Ok(Body {
         text,
         summary: Some(summary),
@@ -5259,5 +5334,18 @@ mod claim_tests {
         expected.sort();
         listed.sort();
         assert!(listed.iter().eq(expected));
+    }
+
+    #[test]
+    fn plain_literals_skip_ast_parser_without_changing_regex_classification() {
+        assert!(!not_a_regex("useTranslation"));
+        assert!(!not_a_regex("foo_bar_123"));
+        assert!(not_a_regex("use("));
+        assert!(not_a_regex("foo["));
+        assert!(!not_a_regex("foo|bar"));
+        assert_eq!(
+            broken_choice("foo(|bar("),
+            Some(vec!["foo(".to_owned(), "bar(".to_owned()])
+        );
     }
 }

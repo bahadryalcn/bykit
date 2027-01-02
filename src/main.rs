@@ -123,7 +123,9 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-const GUIDE: &str = "\
+macro_rules! guide_text {
+    () => {
+        "\
 Which command:
   bykit map (--depth 2)                          repo overview
   bykit context 'task' [PATH...]                 compact ranked code context
@@ -143,18 +145,20 @@ Which command:
   bykit mv OLD NEW --refs | bykit env .env       move file / check .env keys
   bykit batch --file plan.json | bykit mcp       batch reads / MCP stdio server
 
-Output is short and paged (do not pipe to head/tail/grep; use --page N). Examples: bykit COMMAND --help";
+Output is short and paged (do not pipe to head/tail/grep; use --page N). Examples: bykit COMMAND --help"
+    };
+}
 
-fn command_guide() -> &'static str {
+const fn command_guide() -> &'static str {
     #[cfg(feature = "daemon")]
     {
-        static WITH_DAEMON: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            format!("{GUIDE}\n\nPersistent read-only requests: bykit daemon --stdio (see bykit daemon --help)")
-        });
-        &WITH_DAEMON
+        concat!(
+            guide_text!(),
+            "\n\nPersistent read-only requests: bykit daemon --stdio (see bykit daemon --help)"
+        )
     }
     #[cfg(not(feature = "daemon"))]
-    GUIDE
+    guide_text!()
 }
 
 const EDIT_HELP: &str = r#"Apply edits from stdin or --file: a raw patch (no escaping) or, if the input starts with `{`, a JSON plan.
@@ -1970,17 +1974,28 @@ fn run(
                 search::count_patterns(&query, pattern_flag)
             } else if *enclosing {
                 search::search_enclosing(&query)
-            } else if !(*files || *count || *ignore_case || *literal || *as_grep || *as_rg)
-                && !(cli.all || cli.json)
-                && max.is_none()
-                && any.is_none()
-                && (query.before, query.after) == (0, 0)
-                && context_unset
-                && search::is_name(pattern)
-            {
-                search::search_name(&query, command_budget)
             } else {
-                search::search(&query)
+                let single_limit = if config.warning.is_empty()
+                    && !opts.all
+                    && !opts.json
+                    && opts.page.unwrap_or(1) == 1
+                {
+                    opts.budget.saturating_add(opts.slack)
+                } else {
+                    0
+                };
+                if !(*files || *count || *ignore_case || *literal || *as_grep || *as_rg)
+                    && !(cli.all || cli.json)
+                    && max.is_none()
+                    && any.is_none()
+                    && (query.before, query.after) == (0, 0)
+                    && context_unset
+                    && search::is_name(pattern)
+                {
+                    search::search_name_with_limit(&query, command_budget, single_limit)
+                } else {
+                    search::search_with_limit(&query, single_limit)
+                }
             }
         }
         Command::Symbol { name, paths, body } => {

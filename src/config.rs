@@ -228,7 +228,7 @@ pub fn load() -> Result<Config> {
 /// in each folder up to the drive root. On Windows the open behind `Path::is_file` costs about
 /// ten times more there than one attribute query, which also gives a certain "not found".
 #[cfg(windows)]
-fn absent(path: &Path) -> bool {
+pub(crate) fn absent(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
@@ -247,7 +247,7 @@ fn absent(path: &Path) -> bool {
     }
 }
 #[cfg(not(windows))]
-fn absent(_: &Path) -> bool {
+pub(crate) fn absent(_: &Path) -> bool {
     false
 }
 fn load_from(user: Option<PathBuf>, project: Option<PathBuf>) -> Result<Config> {

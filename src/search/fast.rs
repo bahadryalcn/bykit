@@ -118,7 +118,7 @@ pub(super) fn display_path_string(path: &Path, cwd: Option<&Path>) -> String {
 
 /// Whether `pattern` contains no regex metacharacters and no line breaks, so an
 /// exact byte search is 100% equivalent to regex search when case-sensitive.
-fn is_plain_literal(pattern: &str) -> bool {
+pub(super) fn is_plain_literal(pattern: &str) -> bool {
     !pattern.is_empty()
         && !pattern.contains('\n')
         && !pattern.bytes().any(|b| {
